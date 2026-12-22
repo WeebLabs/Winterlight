@@ -148,6 +148,21 @@ export function owl(sr, seed) {
   return finish(a, sr, 0.9);
 }
 
+// A church bell. Its partials are not in tune with each other: the hum an octave down, the minor third
+// that makes a bell sound like a bell, and higher ones that die away sooner. The second bell is a
+// major third lower.
+export function bell(sr, seed) {
+  const r = rng(seed), n = Math.round(sr * 5.5), a = new Float32Array(n), f0 = seed > 100 ? 277 : 349;
+  [[0.5, 0.55, 2.3], [1, 0.8, 1.5], [1.19, 0.75, 1.25], [1.5, 0.3, 0.9], [2, 1, 0.95], [2.52, 0.28, 0.5], [3.01, 0.35, 0.42], [4.1, 0.22, 0.25], [5.4, 0.12, 0.14]].forEach(([m, amp, life]) => {
+    // each partial is a pair a little apart, so the note slowly beats
+    for (const d of [-1, 1]) {
+      const f = f0 * m + d * (0.25 + 0.5 * r()), ph = r() * TAU;
+      for (let i = 0; i < n; i++) a[i] += 0.5 * amp * Math.min(1, i / (sr * 0.004)) * Math.exp(-i / (life * sr)) * Math.sin(ph + TAU * f * i / sr);
+    }
+  });
+  return finish(a, sr, 0.9);
+}
+
 // The echo of a snowy wood: short and dull, because fresh snow and needles soak sound up.
 export function echo(sr, seed) {
   const r = rng(seed), n = Math.round(sr * 1.9), a = new Float32Array(n);

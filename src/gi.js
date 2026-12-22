@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { COLORS, MOON_DIR } from './config.js';
+import { COLORS, HUES, MIXED, MOON_DIR } from './config.js';
 
 /*
   Baked global illumination, path traced on the GPU, one section at a time.
@@ -73,7 +73,7 @@ uniform vec3 uDenDim;
 uniform vec2 uDenTiles;
 uniform sampler2D tEmit;
 uniform int uNEmit;
-uniform vec3 uWarm, uMoonDir, uMoonE, uSkyL;
+uniform vec3 uHue[${HUES.length}], uMoonDir, uMoonE, uSkyL;   // uHue: the light of a bulb of each colour
 uniform sampler2D tLM;      // previous pass
 uniform vec2 uLmDim;
 uniform float uLmLen;
@@ -183,18 +183,25 @@ vec3 rayRad(vec3 o, vec3 d) {
 // Bulbs: the exact unshadowed total, times the visibility of a few bulbs picked in proportion
 // to their contribution (stratified). 'hemi' weights by the cosine to n (a surface).
 // dirE gets the luminance-weighted direction, for the probes.
+// An emitter's w holds its power plus 64 times the number of its colour.
 vec3 bulbs(vec3 p, vec3 n, bool hemi, out vec3 dirE) {
   dirE = vec3(0.0);
-  float S = 0.0;
+  float S = 0.0, by[${HUES.length}];
+  for (int h = 0; h < ${HUES.length}; h++) by[h] = 0.0;
   for (int i = 0; i < ${MAX_EMIT}; i++) {
     if (i >= uNEmit) break;
     vec4 e = texelFetch(tEmit, ivec2(i, 0), 0);
     vec3 L = e.xyz - p;
     float d2 = max(dot(L, L), 0.3);
     float c = hemi ? max(dot(n, L) * inversesqrt(d2), 0.0) : 1.0;
-    S += e.w * c / d2;
+    int h = int(e.w / 64.0);
+    c *= (e.w - float(h) * 64.0) / d2;
+    S += c;
+    by[h] += c;
   }
   if (S <= 0.0) return vec3(0.0);
+  vec3 sum = vec3(0.0);
+  for (int h = 0; h < ${HUES.length}; h++) sum += uHue[h] * by[h];
   const int K = 1;
   int k = 0;
   float acc = 0.0, target = rnd() / float(K) * S, vis = 0.0;
@@ -204,7 +211,7 @@ vec3 bulbs(vec3 p, vec3 n, bool hemi, out vec3 dirE) {
     vec3 L = e.xyz - p;
     float d2 = max(dot(L, L), 0.3);
     float c = hemi ? max(dot(n, L) * inversesqrt(d2), 0.0) : 1.0;
-    acc += e.w * c / d2;
+    acc += mod(e.w, 64.0) * c / d2;
     while (k < K && acc >= target) {
       float dist = sqrt(d2);
       vec3 dir = L / dist;
@@ -215,8 +222,8 @@ vec3 bulbs(vec3 p, vec3 n, bool hemi, out vec3 dirE) {
       target = (float(k) + rnd()) / float(K) * S;
     }
   }
-  dirE *= S / float(K);
-  return uWarm * S * vis / float(K);
+  dirE *= dot(sum, vec3(0.2126, 0.7152, 0.0722)) / float(K);
+  return sum * vis / float(K);
 }
 
 float moonVis(vec3 p) {
@@ -282,7 +289,8 @@ void main() { o0 = vec4(vP, 1.0); o1 = vec4(normalize(vN), 1.0); }`;
 const DEN_FRAG = /* glsl */ `${HEAD}
 uniform vec3 uDenDim;
 uniform vec2 uDenTiles;
-uniform sampler2D tTrees, tGrid;
+uniform sampler2D tTrees, tGrid, tSolid;
+uniform int uNSolid;
 uniform float uCell;
 out vec4 o0;
 float treeDen(int i, vec2 xz, float y) {
@@ -299,6 +307,18 @@ float treeDen(int i, vec2 xz, float y) {
   float r = b.x * mix(0.33 * pow(1.0 - u, 0.95) + 0.03, 0.05 + 0.15 * pow(sin(PI * (0.12 + 0.78 * u)), 0.8), b.w);   // crownR in trees.js
   r *= 0.82 + 0.18 * fract((yu - b.y) / span * (b.z - 1.0));   // gaps between the tiers
   return max(stem, 1.1 * c.y * smoothstep(r, r * 0.7, dist));
+}
+// houses: a box with a pitched roof on it. Its faces are drawn in a little, or the light on its
+// walls would be read from inside them.
+float solidDen(int i, vec2 xz, float y) {
+  vec4 a = texelFetch(tSolid, ivec2(i, 0), 0);   // x, z, cosine and sine of its turn
+  vec4 b = texelFetch(tSolid, ivec2(i, 1), 0);   // half its width, half its depth, height of its walls, rise of the ridge
+  vec4 c = texelFetch(tSolid, ivec2(i, 2), 0);   // height of its foot, whether the ridge runs along its width
+  vec2 d = xz - a.xy, q = abs(vec2(a.z * d.x - a.w * d.y, a.w * d.x + a.z * d.y));
+  float across = c.y > 0.5 ? q.y / b.y : q.x / b.x;
+  vec2 k = smoothstep(b.xy + 0.05, b.xy - 0.35, q);
+  float top = c.x + b.z + b.w * (1.0 - across) - 0.1;
+  return 2.0 * k.x * k.y * smoothstep(top + 0.2, top - 0.3, y);
 }
 void main() {
   ivec2 px = ivec2(gl_FragCoord.xy);
@@ -319,6 +339,7 @@ void main() {
       d += treeDen(int(ids[c]), xz, y);
     }
   }
+  for (int i = 0; i < 64; i++) { if (i >= uNSolid) break; d += solidDen(i, xz, y); }
   o0 = vec4(min(d / SIGMA_MAX, 1.0), 0.0, 0.0, 1.0);
 }`;
 
@@ -387,7 +408,7 @@ void main() {
     vec3 dirE;
     vec3 Eb = bulbs(p, vec3(0.0, 1.0, 0.0), false, dirE) * uBulbScale;
     L0 += Eb / (4.0 * PI);
-    L1 += 3.0 / (4.0 * PI) * dirE * uBulbScale * dot(uWarm, vec3(0.2126, 0.7152, 0.0722));
+    L1 += 3.0 / (4.0 * PI) * dirE * uBulbScale;
   }
   o0 = vec4(L0, moonVis(p)) * uWeight;
   o1 = vec4(L1, 1.0) * uWeight;
@@ -453,7 +474,7 @@ export class GIBaker {
       ...common(),
       tDen: { value: null }, uDenDim: { value: new THREE.Vector3() }, uDenTiles: { value: new THREE.Vector2() },
       tEmit: { value: null }, uNEmit: { value: 0 },
-      uWarm: { value: COLORS.warm.clone().multiplyScalar(BULB_I) },
+      uHue: { value: HUES.map((h) => h.clone().multiplyScalar(BULB_I)) },
       uMoonDir: { value: MOON_DIR }, uMoonE: { value: MOON_E }, uSkyL: { value: SKY_L },
       tLM: { value: null }, uLmDim: { value: new THREE.Vector2() }, uLmLen: { value: 1 },
       tV0: { value: null }, tV1: { value: null }, uVolDim: { value: new THREE.Vector3() }, uVolTiles: { value: new THREE.Vector2() },
@@ -466,7 +487,7 @@ export class GIBaker {
     this.mLmPos.side = THREE.DoubleSide;
     this.mDen = rawMat(VERT, DEN_FRAG, {
       ...common(), uDenDim: { value: new THREE.Vector3() }, uDenTiles: { value: new THREE.Vector2() },
-      tTrees: { value: null }, tGrid: { value: null }, uCell: { value: 4 },
+      tTrees: { value: null }, tGrid: { value: null }, uCell: { value: 4 }, tSolid: { value: null }, uNSolid: { value: 0 },
     });
     this.mLm = rawMat(VERT, LM_FRAG, { ...trace(), tPos: { value: null }, tNor: { value: null } });
     this.mVol = rawMat(VERT, VOL_FRAG, trace());
@@ -720,10 +741,18 @@ export class GIBaker {
     du.tTrees.value = job.trees;
     du.tGrid.value = job.grid;
     du.uCell.value = CELL;
+    const solids = [job.prev, sec, job.next].flatMap((s) => (s?.solids ?? []).map((b) => ({ ...b, x: b.x + s.ox - ox, z: b.z + s.oz - oz }))).slice(0, 64), nS = Math.max(1, solids.length);
+    const sd = new Float32Array(nS * 12);
+    solids.forEach((b, i) => { sd.set([b.x, b.z, b.cos, b.sin], i * 4); sd.set([b.hx, b.hz, b.h, b.rise], (nS + i) * 4); sd.set([b.y, b.along === 'x' ? 1 : 0, 0, 0], (2 * nS + i) * 4); });
+    job.solids = new THREE.DataTexture(sd, nS, 3, THREE.RGBAFormat, THREE.FloatType);
+    job.solids.needsUpdate = true;
+    du.tSolid.value = job.solids;
+    du.uNSolid.value = solids.length;
 
     /* Emitters: every bulb nearby, or when there are too many, a subset carrying the same total
        power. The strong lights, such as lanterns, are always in it with their own power. The rest
-       are picked at even steps of running power, so each one picked stands for its neighbours. */
+       are picked at even steps of running power, so each one picked stands for its neighbours,
+       and has the mixed colour of a mixed string if it stands for many. */
     const bulbs = [];
     for (const s of [job.prev, sec, job.next]) {
       if (!s || !s.emit) continue;
@@ -731,22 +760,24 @@ export class GIBaker {
       for (let i = 0; i < e.n; i++) {
         const x = e.pos[i * 3] + dx, y = e.pos[i * 3 + 1], z = e.pos[i * 3 + 2] + dz;
         if (x < x0 - 15 || x > x0 + bw + 15 || z < z0 - 15 || z > z0 + bd + 15) continue;
-        bulbs.push([x, y, z, e.power[i]]);
+        bulbs.push([x, y, z, e.power[i], e.hue[i]]);
       }
     }
     let list = bulbs;
     if (bulbs.length > MAX_EMIT) {
-      list = bulbs.filter((b) => b[3] >= STRONG).slice(0, MAX_EMIT / 2);
-      const weak = bulbs.filter((b) => b[3] < STRONG), n = MAX_EMIT - list.length;
+      const strong = bulbs.filter((b) => b[3] >= STRONG).sort((a, b) => b[3] - a[3]);
+      list = strong.slice(0, MAX_EMIT / 2);
+      const weak = bulbs.filter((b) => b[3] < STRONG).concat(strong.slice(MAX_EMIT / 2)), n = MAX_EMIT - list.length;
       const step = weak.reduce((a, b) => a + b[3], 0) / n;
       let run = 0, next = step / 2;
-      for (const b of weak) {
+      weak.forEach((b, i) => {
         run += b[3];
-        while (next < run && list.length < MAX_EMIT) { list.push([b[0], b[1], b[2], step]); next += step; }
-      }
+        const many = step > b[3] * 2.5 && [1, 2, 3].some((k) => weak[i + k] && weak[i + k][4] !== b[4]);
+        while (next < run && list.length < MAX_EMIT) { list.push([b[0], b[1], b[2], step, many ? MIXED : b[4]]); next += step; }
+      });
     }
     const ne = list.length, ed = new Float32Array(Math.max(ne, 1) * 4);
-    list.forEach((b, i) => ed.set(b, i * 4));
+    list.forEach((b, i) => ed.set([b[0], b[1], b[2], Math.min(b[3], 63) + 64 * b[4]], i * 4));
     job.emit = new THREE.DataTexture(ed, Math.max(ne, 1), 1, THREE.RGBAFormat, THREE.FloatType);
     job.emit.needsUpdate = true;
     job.nEmit = ne;
@@ -789,7 +820,7 @@ export class GIBaker {
   dropTemps(job) {
     for (const k of ['top', 'lmPos', 'den']) if (job[k]) { job[k].dispose(); job[k] = null; }
     for (const k of ['vol', 'lm']) if (job[k]) for (const t of job[k]) t?.dispose();
-    for (const k of ['trees', 'grid', 'emit']) if (job[k]) { job[k].dispose(); job[k] = null; }
+    for (const k of ['trees', 'grid', 'emit', 'solids']) if (job[k]) { job[k].dispose(); job[k] = null; }
   }
 
   // shader warm-up: run each bake program once on a tiny target so none compiles mid-walk

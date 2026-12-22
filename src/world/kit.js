@@ -5,6 +5,7 @@ import { makeFlora, makeTwigTexture } from './flora.js';
 import { COLORS, FOG_DENSITY, MOON_DIR } from '../config.js';
 import { LAT_MAX, LAT_POW, VOL_H } from '../gi.js';
 import { WIND, WIND_GLSL, TIE_GLSL } from './wind.js';
+import { makeThings } from './props.js';
 
 /*
   Assets shared by every section: tree variants, materials and the uniforms they read.
@@ -74,7 +75,8 @@ const GI_FOLIAGE_LIGHT = /* glsl */ `
   {
     vec3 nW = inverseTransformDirection(normal, viewMatrix);
     float mv;
-    vec3 E = giIrradiance(vGIW, nW, mv);
+    // the light at a wall is read a little in front of it, clear of the dark inside the house
+    vec3 E = giIrradiance(vGIW + (vFol.y > 0.9 && vFol.x > 1.5 ? nW * 0.8 : vec3(0.0)), nW, mv);
     reflectedLight.indirectDiffuse += E * BRDF_Lambert(material.diffuseColor);
     float nl = dot(nW, uMoonDirW), wr = max((nl + 0.45) / 1.45, 0.0);
     float cm = max(dot(normalize(vGIW - cameraPosition), uMoonDirW), 0.0);
@@ -185,6 +187,15 @@ ${GI_FRAG_DECL}`)
     float tP = smoothstep(0.34, 0.72, tnNoise(vTP * 2.3) * 0.6 + tnNoise(vTP * 9.0) * 0.4);
     float tFr = clamp(tTx.g + (0.22 + 0.5 * tP) * smoothstep(0.25, 0.95, tTx.r), 0.0, 1.0);
     diffuseColor.rgb = mix(nc, ${v3(COLORS.snow)}, clamp(tFr * vFol.x, 0.0, 1.0));
+  } else if (vFol.y > 0.9 && vFol.y < 0.98) {
+    // sawn or hewn timber, its grain running along the first texture coordinate (in metres)
+    float tG = tnNoise(vec3(vTUv.x * 1.7, vTUv.y * 34.0, 3.0)) * 0.6 + tnNoise(vec3(vTUv.x * 6.0, vTUv.y * 90.0, 7.0)) * 0.4;
+    float tS = 1.0 - smoothstep(0.01, 0.04, tFw);
+    diffuseColor.rgb *= mix(1.0, 0.62 + 0.76 * tG, tS) * (0.86 + 0.28 * tnNoise(vTP * 1.3));
+    // frost along the edges of the grain, and snow blown against the side that faces the wind
+    float tBlown = dot(tNw.xz, vec2(${WIND.map((x) => (-x).toFixed(2)).join(', ')}));
+    diffuseColor.rgb = mix(diffuseColor.rgb, ${v3(COLORS.snow)}, 0.10 * smoothstep(0.55, 0.8, tnNoise(vTP * 5.0)) + 0.5 * smoothstep(0.75, 1.05, tBlown * 0.6 + tnNoise(vTP * 1.7) * 0.4 + tG * 0.2) + 0.6 * smoothstep(0.75, 0.95, tUp));
+    tH = tG * 0.012 * tS;
   } else if (vFol.y < 0.9) {
     // the dark core: it breaks up toward its rim, or it would show as a slab between the boughs
     diffuseColor.a = 1.0 - smoothstep(0.62, 0.78, vFol.x + (tnNoise(vTP * 6.0) * 0.6 + tnNoise(vTP * 17.0) * 0.4 - 0.5) * 0.9);
@@ -198,8 +209,8 @@ ${GI_FRAG_DECL}`)
     // its rim is a little uneven, and its inside, seen from below, is left out, or it would show
     // as a solid slab
     diffuseColor.a = smoothstep(0.02, 0.20, crest + (tC - 0.5) * 0.35 + (tFine - 0.5) * 0.18);
-    if (dot(vNormal, vViewPosition) < 0.0) discard;
-    tH = (tC * 0.045 + tFine * 0.012) * (1.0 - 0.7 * vFol.x) * (1.0 - smoothstep(0.02, 0.08, tFw));
+    if (vFol.x > 0.5 ? !gl_FrontFacing : dot(vNormal, vViewPosition) < 0.0) discard;
+    tH = (tC * 0.045 + tFine * 0.012) * (1.0 - 0.7 * min(vFol.x, 1.0)) * (1.0 - smoothstep(0.02, 0.08, tFw));
   } else if (vFol.y > 1.09 && vFol.y < 1.15) {
     // stone: mottled, with frost in its hollows
     float tM = tnNoise(vTP * 5.0) * 0.6 + tnNoise(vTP * 17.0) * 0.4, tFine = mix(tnNoise(vTP * 60.0), 0.5, smoothstep(0.006, 0.02, tFw));
@@ -217,6 +228,13 @@ ${GI_FRAG_DECL}`)
     float tBlown = dot(tNw.xz, vec2(${WIND.map((x) => (-x).toFixed(2)).join(', ')}));
     diffuseColor.rgb = mix(diffuseColor.rgb, ${v3(COLORS.snow)}, 0.85 * smoothstep(0.62, 0.9, tBlown * 0.62 + tM * 0.45 + 0.12 * tnNoise(vTP * 2.0)));
     tH = tM * 0.03 * tS;
+  } else if (vFol.y > 1.35 && vFol.y < 1.45) {
+    // the ice on a brook: dark and clear, crazed with white, under blown snow
+    vec2 iP = vTP.xz;
+    float tC = abs(tnNoise(vec3(iP * 1.9, 2.0)) - 0.5) + 0.35 * abs(tnNoise(vec3(iP * 5.3, 5.0)) - 0.5);
+    float tM = tnNoise(vec3(iP * 0.55, 7.0)) * 0.6 + tnNoise(vec3(iP * 1.7, 9.0)) * 0.3 + tnNoise(vec3(iP * 7.0, 11.0)) * 0.1;
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.52, 0.62), 0.55 * smoothstep(0.035, 0.0, tC));
+    diffuseColor.rgb = mix(diffuseColor.rgb, ${v3(COLORS.snow)}, smoothstep(0.47, 0.60, tM + 0.5 * vFol.x));
   } else if (vFol.y > 1.15) {
     // birch bark: dark flecks lying across the stem
     float tM = tnNoise(vTP * vec3(7.0, 34.0, 7.0)) * 0.7 + tnNoise(vTP * vec3(3.0, 4.0, 3.0)) * 0.3;
@@ -735,25 +753,30 @@ export function makeKit() {
     vertexShader: /* glsl */ `
       uniform float uFogDensity;
       varying vec3 vP, vC, vN;
-      varying float vFog;
+      varying float vFog, vPh;
       void main() {
+        mat4 m = modelMatrix;
+        #ifdef USE_INSTANCING
+          m = modelMatrix * instanceMatrix;
+        #endif
         vP = position;
         vN = normal;
-        vC = (inverse(modelMatrix) * vec4(cameraPosition, 1.0)).xyz;
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vC = (inverse(m) * vec4(cameraPosition, 1.0)).xyz;
+        vPh = fract(dot(m[3].xz, vec2(0.37, 0.71))) * 40.0;
+        vec4 mv = viewMatrix * m * vec4(position, 1.0);
         vFog = exp(-pow(uFogDensity * length(mv.xyz), 2.0));
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */ `
       uniform float uTime;
       varying vec3 vP, vC, vN;
-      varying float vFog;
+      varying float vFog, vPh;
       ${NOISE_GLSL}
       void main() {
         vec3 d = normalize(vP - vC), F = vec3(0.0, ${flora.lantern[0].flame.y.toFixed(4)}, 0.0);
-        F.x += 0.003 * sin(uTime * 7.3) * sin(uTime * 1.9);
+        F.x += 0.003 * sin(uTime * 7.3 + vPh) * sin(uTime * 1.9 + vPh);
         vec3 q = vP - F, e = q - d * dot(q, d);          // from the flame to the line of sight
-        float flick = 0.94 + 0.06 * sin(uTime * 9.1 + 2.0 * sin(uTime * 2.3));
+        float flick = 0.94 + 0.06 * sin(uTime * 9.1 + vPh + 2.0 * sin(uTime * 2.3 + vPh));
         e.y *= e.y > 0.0 ? 0.42 : 0.9;                   // a flame is drawn out upward
         float r = length(e), body = exp(-r * r / 0.00030) * 26.0, halo = 3.4 * exp(-r / 0.034);
         // frost creeps in from the edges of the panes
@@ -764,5 +787,179 @@ export function makeKit() {
       }`,
   });
 
-  return { U, trees, flora, glassMat, sectionMaterials, bulbMat, hazeMat, quad, ornGeo, wireMat, starGeo, starMat };
+
+  /* ---- windows: each pane looks into a lit room, found by following the line of sight to its
+     walls, with curtains, and on the sill an arch of candles, a paper star or a small tree ---- */
+  const windowMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: U.uTime, uFogDensity: U.uFogDensity },
+    vertexShader: /* glsl */ `
+      uniform float uFogDensity;
+      attribute vec4 aPane, aRoom;
+      varying vec4 vPane, vRoom;
+      varying vec3 vRay;
+      varying float vFog;
+      void main() {
+        mat4 m = modelMatrix;
+        #ifdef USE_INSTANCING
+          m = modelMatrix * instanceMatrix;
+        #endif
+        vec4 w = m * vec4(position, 1.0);
+        vec3 N = normalize(mat3(m) * normal), T = cross(vec3(0.0, 1.0, 0.0), N), d = w.xyz - cameraPosition;
+        vRay = vec3(dot(d, T), d.y, -dot(d, N));
+        vPane = aPane;
+        vRoom = aRoom;
+        vRoom.y = fract(aRoom.y + dot(m[3].xz, vec2(0.173, 0.291)));
+        vFog = exp(-pow(uFogDensity * length(d), 2.0));
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      varying vec4 vPane, vRoom;    // place on the pane, half its width, its height; what is in it, a random number, brightness, arched
+      varying vec3 vRay;
+      varying float vFog;
+      ${NOISE_GLSL}
+      void main() {
+        vec2 p = vPane.xy;
+        float hw = vPane.z, h = vPane.w, sd = vRoom.y, px = length(fwidth(p));
+        if (vRoom.w > 0.5 && p.y > h - hw && length(vec2(p.x, p.y - h + hw)) > hw) discard;
+        vec3 d = normalize(vRay);
+        d.z = max(d.z, 0.06);
+        // the room: 3.4 m wide, 2.6 high and as deep, with a lamp hanging in it
+        vec3 o = vec3(p.x + (sd - 0.5) * 1.2, p.y, 0.0), lo = vec3(-1.7, -1.1, 0.0), hi = vec3(1.7, 1.5, 2.6);
+        vec3 tt = (mix(lo, hi, step(0.0, d)) - o) / (abs(d) + 1e-4) * sign(d + 1e-5);
+        float t = min(min(abs(tt.x), abs(tt.y)), tt.z);
+        vec3 q = o + d * t, L = vec3((fract(sd * 7.3) - 0.5) * 1.4, 0.95, 1.3), lq = q - L;
+        vec3 wall = t == tt.z ? mix(vec3(0.95, 0.74, 0.50), vec3(0.80, 0.62, 0.52), fract(sd * 3.7)) : q.y > 1.45 ? vec3(0.95, 0.88, 0.78) : q.y < -1.05 ? vec3(0.42, 0.26, 0.15) : vec3(0.86, 0.68, 0.48);
+        // pictures and a shelf on the far wall
+        if (t == tt.z) {
+          vec2 g = vec2(q.x * 1.4 + sd * 3.0, q.y * 1.3 + 0.2), f = abs(fract(g) - 0.5);
+          if (tnHash(vec3(floor(g), sd)) > 0.55 && f.x < 0.27 && f.y < 0.3) wall *= f.x > 0.23 || f.y > 0.25 ? 0.35 : 0.72;
+          if (q.y < -0.25) wall *= 0.45;
+        }
+        vec3 c = wall * (0.42 + 1.5 / (0.6 + dot(lq, lq)));
+        vec3 oc = L - o; float along = dot(oc, d), off2 = dot(oc, oc) - along * along;
+        c += vec3(1.0, 0.8, 0.5) * (5.0 * exp(-off2 / 0.012) + 0.35 * exp(-off2 / 0.12));
+        if (vRoom.w > 0.5) {
+          // leaded church glass, a little of it coloured
+          vec2 g = floor(vec2(p.x / 0.16 + 20.0, p.y / 0.225));
+          float k = tnHash(vec3(g, 3.0 + floor(sd * 5.0)));
+          vec3 tint = k > 0.9 ? vec3(1.1, 0.32, 0.2) : k > 0.82 ? vec3(0.45, 0.62, 1.1) : k > 0.74 ? vec3(0.5, 0.95, 0.5) : vec3(1.0, 0.86, 0.62);
+          c = tint * (0.95 + 0.55 * (1.0 - p.y / h)) * (0.8 + 0.4 * tnHash(vec3(g, 9.0)));
+        } else {
+          // curtains, gathered to the sides
+          vec2 u = p + d.xy / d.z * 0.05;
+          float open = hw * (0.50 + 0.42 * pow(clamp(1.0 - u.y / h, 0.0, 1.0), 1.6) + 0.06 * (sd - 0.5)), fold = 0.78 + 0.22 * sin(u.x * 95.0 + sd * 9.0) * (1.0 - smoothstep(0.01, 0.04, px));
+          vec3 cloth = mix(vec3(1.0, 0.80, 0.55), vec3(1.0, 0.42, 0.24), step(0.6, fract(sd * 11.7)));
+          c = mix(c, cloth * fold * 0.72, 0.88 * smoothstep(open - 0.01 - px, open + 0.01 + px, abs(u.x)));
+          vec2 s = p + d.xy / d.z * 0.10;
+          if (vRoom.x > 0.5 && vRoom.x < 1.5) {
+            // seven candles on an arched holder
+            float dark = smoothstep(0.045 + px, 0.03, s.y);
+            for (int i = -3; i <= 3; i++) {
+              float x = float(i) * hw * 0.2, y = 0.36 - 0.022 * float(i * i), e = s.x - x;
+              dark = max(dark, smoothstep(0.011 + px, 0.007, abs(e)) * step(s.y, y));
+              vec2 r = vec2(e, (s.y - y - 0.025) * 0.55);
+              c += vec3(1.0, 0.72, 0.36) * (0.9 + 0.1 * sin(uTime * 7.0 + float(i) * 2.0 + sd * 20.0)) * (9.0 * exp(-dot(r, r) / (0.00016 + px * px)) + 0.8 * exp(-length(r) / 0.035));
+            }
+            float ring = abs(length(vec2(s.x / (hw * 0.66), s.y / 0.30)) - 1.0);
+            dark = max(dark, smoothstep(0.07 + px * 3.0, 0.04, ring) * step(0.0, s.y));
+            c *= 1.0 - 0.88 * dark;
+          } else if (vRoom.x > 1.5 && vRoom.x < 2.5) {
+            // a folded paper star with a light in it
+            vec2 r = s - vec2(0.0, h * 0.60);
+            float R = hw * 0.62, a = atan(r.x, r.y), k = abs(mod(a, 0.7854) - 0.3927) / 0.3927, edge = R * mix(0.42, 1.0, pow(k, 1.6)), l = length(r);
+            vec3 paper = mix(vec3(1.0, 0.30, 0.10), vec3(1.0, 0.72, 0.30), step(0.5, fract(sd * 5.3)));
+            float facet = 0.72 + 0.28 * step(0.0, sin(a * 8.0));
+            c = mix(c, paper * facet * (1.2 + 2.6 * exp(-l / (R * 0.4))), smoothstep(edge + 0.006 + px, edge - 0.006, l));
+            c += paper * 0.35 * exp(-l / (R * 0.8));
+          } else if (vRoom.x > 2.5) {
+            // a small tree with coloured lights
+            float y = s.y / (h * 0.78), tier = fract(y * 4.0), w = hw * 0.62 * (1.0 - y) * (0.72 + 0.4 * (1.0 - tier));
+            if (y > 0.0 && y < 1.0) {
+              c = mix(c, vec3(0.05, 0.11, 0.06), smoothstep(w + 0.01 + px, w - 0.005, abs(s.x)));
+              vec2 g = s / 0.075, id = floor(g), f = (fract(g) - 0.5) * 0.075;
+              float n = tnHash(vec3(id, sd * 40.0));
+              vec3 hue = n > 0.8 ? vec3(1.0, 0.16, 0.08) : n > 0.6 ? vec3(0.15, 0.9, 0.3) : n > 0.4 ? vec3(0.2, 0.4, 1.0) : vec3(1.0, 0.62, 0.2);
+              if (abs((id.x + 0.5) * 0.075) < w) c += hue * (6.0 * exp(-dot(f, f) / (0.00010 + px * px)) + 0.4 * exp(-length(f) / 0.02));
+            }
+          }
+          // frost creeping in from the corners
+          float edge = min(hw - abs(p.x), min(p.y, h - p.y)), cr = min(hw - abs(p.x), p.y);
+          float fr = smoothstep(0.14, 0.0, cr + 0.10 * tnNoise(vec3(p * 22.0, sd * 9.0)) + max(p.y - 0.25, 0.0) * 0.25) + 0.35 * smoothstep(0.05, 0.0, edge);
+          c = mix(c, vec3(0.95, 0.80, 0.62) * (0.65 + 0.25 * tnNoise(vec3(p * 90.0, 1.0))), clamp(fr, 0.0, 0.8));
+        }
+        c *= vec3(1.0, 0.74, 0.46) * 1.25 * vRoom.z;
+        gl_FragColor = vec4(mix(${v3(COLORS.fog)}, c, vFog), 1.0);
+      }`,
+  });
+
+  /* ---- smoke from the chimneys: puffs that rise, spread and lean with the wind ---- */
+  const smokeMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: U.uTime, uFogDensity: U.uFogDensity },
+    vertexShader: /* glsl */ `
+      uniform float uTime, uFogDensity;
+      attribute vec4 aPuff;
+      varying vec3 vUvA;
+      varying float vK, vSeed;
+      void main() {
+        float a = fract(uTime * 0.038 + aPuff.w), n = floor(uTime * 0.038 + aPuff.w);
+        vSeed = fract(aPuff.w * 7.7 + n * 0.37 + aPuff.x * 0.13);
+        vec3 c = (modelMatrix * vec4(aPuff.xyz, 1.0)).xyz;
+        c.y += 6.5 * pow(a, 0.72);
+        c.xz += vec2(${WIND.map((x) => x.toFixed(3)).join(', ')}) * (5.5 * a * a + 0.6 * a) + vec2(sin(vSeed * 20.0 + a * 5.0), cos(vSeed * 31.0 + a * 4.0)) * 0.35 * a;
+        float dist = distance(c, cameraPosition), fog = exp(-pow(uFogDensity * dist, 2.0));
+        vK = smoothstep(0.0, 0.07, a) * pow(1.0 - a, 1.5) * 0.7 * fog * smoothstep(1.0, 4.0, dist);
+        vUvA = vec3(position.xy, a);
+        vec4 mv = viewMatrix * vec4(c, 1.0);
+        mv.xy += position.xy * (0.24 + 1.7 * a);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */ `
+      varying vec3 vUvA;
+      varying float vK, vSeed;
+      ${NOISE_GLSL}
+      void main() {
+        float r2 = dot(vUvA.xy, vUvA.xy);
+        float n = tnNoise(vec3(vUvA.xy * 1.7 + vSeed * 30.0, vUvA.z * 4.0)) * 0.65 + tnNoise(vec3(vUvA.xy * 4.1 + vSeed * 50.0, vUvA.z * 7.0)) * 0.35;
+        float k = max(exp(-r2 * 3.2) - 0.045, 0.0) * smoothstep(0.18, 0.75, n + 0.25 * (1.0 - r2));
+        gl_FragColor = vec4(vec3(0.105, 0.135, 0.205) * (0.75 + 0.5 * n), k * vK);
+      }`,
+    transparent: true, depthWrite: false,
+  });
+
+  /* ---- C7 and C9 bulbs: small tapered lamps of painted glass in green sockets. The instance colour
+     is the light's; the filament burns nearly white in the middle of it ---- */
+  const coneGeo = new THREE.LatheGeometry([[0.0, -0.030], [0.0085, -0.030], [0.0085, -0.004], [0.0105, 0.002], [0.0155, 0.014], [0.0150, 0.024], [0.0105, 0.038], [0.0045, 0.050], [0.0, 0.054]].map(([x, y]) => new THREE.Vector2(x, y)), 10);
+  coneGeo.userData.shared = true;
+  const coneMat = new THREE.ShaderMaterial({
+    uniforms: { uFogDensity: U.uFogDensity, uWind: U.uWind, uWindT: U.uWindT },
+    vertexShader: /* glsl */ `
+      uniform float uFogDensity;
+      attribute vec4 aHang;       // the foot and height of the tree it is on, if any
+      varying vec3 vCol, vN, vV;
+      varying float vY, vFog;
+      ${WIND_GLSL}
+      void main() {
+        vec4 p = instanceMatrix * vec4(position, 1.0);
+        if (aHang.w > 0.0) p.xyz += treeSway(instanceMatrix[3].xyz - aHang.xyz, (modelMatrix * vec4(aHang.xyz, 1.0)).xyz, aHang.xz, aHang.w, 1.0);
+        vec4 w = modelMatrix * p;
+        vCol = instanceColor; vY = position.y;
+        vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+        vV = cameraPosition - w.xyz;
+        vFog = exp(-pow(uFogDensity * length(vV), 2.0));
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: /* glsl */ `
+      varying vec3 vCol, vN, vV;
+      varying float vY, vFog;
+      void main() {
+        float f = clamp(dot(normalize(vN), normalize(vV)), 0.0, 1.0);
+        vec3 c = vY < -0.003 ? vec3(0.004, 0.016, 0.008) + vCol * 0.05 : vCol * (0.9 + 2.6 * f * f) + vec3(1.0, 0.8, 0.5) * 1.6 * pow(f, 9.0) * smoothstep(0.045, 0.015, vY);
+        gl_FragColor = vec4(mix(${v3(COLORS.fog)}, c, vFog), 1.0);
+      }`,
+  });
+
+  const things = makeThings(flora.lantern[0].flame.y);
+
+  return { U, trees, flora, things, windowMat, smokeMat, coneGeo, coneMat, glassMat, sectionMaterials, bulbMat, hazeMat, quad, ornGeo, wireMat, starGeo, starMat };
 }

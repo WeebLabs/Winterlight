@@ -15,8 +15,8 @@ const STORE = 'winterlight:sound:v1';
 const EAR = 13;             // how far out each ear listens for gusts (m)
 const STRIDE = 0.68;        // metres to a footstep
 const TICK = 0.06;          // seconds between updates of the wind's sound
-const GAIN = { step: 0.11, shed: 0.30, glass: 0.075, creak: 0.080, owl: 0.013 };   // of each kind of sound, close by
-const COUNT = { step: 14, shed: 4, glass: 8, creak: 5, owl: 1 };
+const GAIN = { step: 0.11, shed: 0.30, glass: 0.075, creak: 0.080, owl: 0.013, bell: 0.55 };   // of each kind of sound, close by
+const COUNT = { step: 14, shed: 4, glass: 8, creak: 5, owl: 1, bell: 2 };
 
 export class Sound {
   constructor() {
@@ -185,10 +185,10 @@ export class Sound {
     s.start();
   }
   // the same at a point of the scene
-  at(kind, p, cam, o = {}) {
+  at(kind, p, cam, o = {}, far = 45) {
     const m = cam.matrixWorld.elements, dx = p.x - cam.position.x, dy = p.y - cam.position.y, dz = p.z - cam.position.z;
     const dist = Math.hypot(dx, dy, dz);
-    if (dist > 45) return;
+    if (dist > far) return;
     this.one(kind, { ...o, dist, pan: 0.85 * (dx * m[0] + dy * m[1] + dz * m[2]) / Math.max(dist, 1.5) });
   }
   // something happened in the scene: a branch shed its snow, or a lantern squeaked
@@ -219,6 +219,15 @@ export class Sound {
     for (const sec of track.live) for (const v of sec.voices) {
       const x = v.p.x + sec.group.position.x, z = v.p.z + sec.group.position.z;
       const d = Math.hypot(x - camera.position.x, z - camera.position.z);
+      if (v.kind === 'bell') {
+        // the church strikes six slow notes, by turns high and low, as one comes near, and again
+        // every so often
+        if (d > 95 || this.t < (v.next ?? 0)) continue;
+        v.left ||= 6;
+        this.at('bell', { x, y: v.p.y, z }, camera, { gain: 0.8 + 0.2 * Math.random(), wet: 0.8, dull: 5200 }, 120);
+        v.next = this.t + (--v.left ? 2.1 : 75 + 40 * Math.random());
+        continue;
+      }
       if (d > 22 || Math.random() > dt * 3.2 * wind.gustAt(x, z) ** 1.5) continue;
       this.at('glass', { x, y: v.p.y + (Math.random() - 0.3) * 2, z }, camera, { gain: 0.3 + 0.7 * Math.random() ** 2, rate: 0.88 + 0.3 * Math.random(), wet: 0.22 });
     }

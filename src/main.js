@@ -14,7 +14,8 @@ window.__winterStarted = true;
 
 /* ---------------- options ----------------
    ?seed=N        a different forest
-   ?villages      put village clearings (placeholders for now) between stretches of forest
+   ?villages      reach the first village after 100 m of forest
+   ?novillages    forest all the way
    ?s=N           start N metres along the trail
    ?speed=N       walking speed in m/s
    ?notitle       skip the title
@@ -25,7 +26,7 @@ window.__winterStarted = true;
 const q = new URLSearchParams(location.search);
 const opts = {
   seed: parseInt(q.get('seed'), 10) || 1224,
-  villages: q.has('villages'),
+  villages: !q.has('novillages'),
   villageAfter: q.has('villages') ? 1 : undefined,
   start: parseFloat(q.get('s')) || 0,
   speed: q.has('speed') ? parseFloat(q.get('speed')) : SPEED,
@@ -235,6 +236,9 @@ function warmupGroup() {
   const tv = kit.trees.forest[0], mats = kit.sectionMaterials(makeGIState());
   g.add(inst(tv.geos[0], mats.tree), inst(tv.geos[3], mats.tree), inst(kit.trees.showy[0].geos[0], mats.treeLit), inst(kit.ornGeo, mats.orn), inst(kit.flora.shrub[0], mats.flora));
   g.add(new THREE.Mesh(kit.flora.lantern[0].glass, kit.glassMat));
+  const cone = kit.coneGeo.clone();
+  cone.setAttribute('aHang', new THREE.InstancedBufferAttribute(new Float32Array(4), 4));
+  g.add(inst(kit.things.ice[0].glass, kit.glassMat), inst(kit.things.cabin.glass, kit.windowMat), inst(cone, kit.coneMat), new THREE.Mesh(new THREE.BufferGeometry(), kit.smokeMat));
   const empty = new THREE.BufferGeometry();
   const ground = new THREE.Mesh(empty, mats.ground);
   g.add(ground, new THREE.Mesh(kit.starGeo, kit.starMat), new THREE.Points(empty, kit.bulbMat),

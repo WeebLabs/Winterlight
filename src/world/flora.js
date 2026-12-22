@@ -17,10 +17,11 @@ import { Parts, BARK, STONE } from './trees.js';
 */
 
 /* ---- the twig texture: a branching spray growing along +u, its twigs coated in frost.
-   R is shade, G is frost, A is coverage. The spray fills the upper half, and the lower half holds
-   a tuft of grass blades. ---- */
-const TWIG_V = [0, 0.5], GRASS_V = [0.5, 1];
-export function makeTwigTexture(W = 512, H = 512) {
+   R is shade, G is frost, A is coverage. The spray fills the first third, a tuft of grass blades the
+   second, and a sprig of fir, for garlands and wreaths, the last. ---- */
+const TWIG_V = [0, 1 / 3], GRASS_V = [1 / 3, 2 / 3];
+export const FIR_V = [2 / 3, 1];
+export function makeTwigTexture(W = 512, H = 768) {
   const HT = 256;
   const N = W * H, R = new Float32Array(N), G = new Float32Array(N), A = new Float32Array(N);
   const r = rng(4242);
@@ -64,11 +65,27 @@ export function makeTwigTexture(W = 512, H = 512) {
       a += curl / len * 1.2;
       if (f > snap && f < snap + 0.03) a += Math.sign(curl || 1) * 0.12;
       x += Math.cos(a) * 1.2; y += Math.sin(a) * 1.2;
-      if (y < HT + 4 || y > H - 4 || x > W - 4) break;
+      if (y < HT + 4 || y > HT * 2 - 4 || x > W - 4) break;
       const head = seed && f > 0.82;
       stamp(x + (head ? (r() - 0.5) * 5 : 0), y + (head ? (r() - 0.5) * 7 : 0), head ? 1.4 + r() : w * 0.5 * (1 - 0.7 * f), sh * (0.85 + 0.3 * r()), r() < 0.25 ? 0.8 : 0.1);
     }
   }
+  // fir: shoots set thickly with needles, which lean toward the tip
+  const shoot = (x, y, ang, len, needle) => {
+    for (let d = 0; d < len; d += 1.3) {
+      const f = d / len;
+      ang += (r() - 0.5) * 0.02;
+      x += Math.cos(ang) * 1.3; y += Math.sin(ang) * 1.3;
+      if (x > W - 6) return;
+      stamp(x, y, 2.2 * (1 - 0.6 * f), 0.25, 0.1);
+      if (r() < 0.62) for (const s of [-1, 1]) {
+        const l = needle * (0.75 + 0.4 * r()) * Math.min(1, (1 - f) * 5 + 0.35), a = ang + s * (0.6 + 0.4 * r()), sh = 0.15 + 0.85 * r(), white = r() < 0.1 ? 1 : 0.0;
+        for (let q = 2; q < l; q += 1.1) { const nx = x + Math.cos(a) * q, ny = y + Math.sin(a) * q; if (ny > HT * 2 + 3 && ny < H - 3 && nx < W - 3) stamp(nx, ny, 1.15 * (1 - 0.4 * q / l), sh * (0.75 + 0.4 * q / l), white); }
+      }
+    }
+  };
+  for (const s of [-1, 1]) for (const [at, a, l] of [[0.12, 0.52, 0.44], [0.36, 0.46, 0.34], [0.58, 0.42, 0.24]]) shoot(W * at, HT * 2.5, s * a, W * l, 25);
+  shoot(2, HT * 2.5, 0, W * 0.95, 30);
   const data = new Uint8Array(N * 4);
   for (let i = 0; i < N; i++) {
     const a = A[i];
@@ -87,11 +104,11 @@ export function makeTwigTexture(W = 512, H = 512) {
 
 const UP = new THREE.Vector3(0, 1, 0);
 const TWIG = new THREE.Color('#5a4c46'), BIRCH = new THREE.Color('#a9a6a4'), ROCK = new THREE.Color('#4d525a');
-const STRAW = new THREE.Color('#8a7452'), BERRY = new THREE.Color('#b3121c'), DEAD = new THREE.Color('#6f675f'), HEART = new THREE.Color('#8a6a48');
-const RIBBON = new THREE.Color('#a80f1a'), OLDBARK = new THREE.Color('#54453a'), WOOD = new THREE.Color('#554639'), IRON = new THREE.Color('#0e1013');
+export const STRAW = new THREE.Color('#8a7452'), BERRY = new THREE.Color('#b3121c'), DEAD = new THREE.Color('#6f675f'), HEART = new THREE.Color('#8a6a48');
+export const RIBBON = new THREE.Color('#a80f1a'), OLDBARK = new THREE.Color('#54453a'), WOOD = new THREE.Color('#554639'), IRON = new THREE.Color('#0e1013');
 
 // a curved card from `a`, setting off along `dir` and bending toward `bend`
-function twigCard(P, a, dir, bend, len, width, roll, dust, col, segs = 3, band = TWIG_V) {
+export function twigCard(P, a, dir, bend, len, width, roll, dust, col, segs = 3, band = TWIG_V) {
   const d = dir.clone().normalize(), p = a.clone(), side = new THREE.Vector3(), n = new THREE.Vector3(), v = new THREE.Vector3();
   const start = P.count;
   for (let i = 0; i <= segs; i++) {
@@ -113,7 +130,7 @@ function twigCard(P, a, dir, bend, len, width, roll, dust, col, segs = 3, band =
 }
 
 // a tapering tube through `pts`, with snow lying along its upper side where it leans
-function tube(P, pts, r0, r1, sides, col, kind, snow) {
+export function tube(P, pts, r0, r1, sides, col, kind, snow) {
   const start = P.count, d = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), n = new THREE.Vector3(), v = new THREE.Vector3();
   const c = new THREE.Color();
   pts.forEach((p, i) => {
@@ -132,7 +149,7 @@ function tube(P, pts, r0, r1, sides, col, kind, snow) {
   P.grid(start, pts.length, sides + 1);
 }
 
-function finish(P) {
+export function finish(P) {
   // Wind every solid triangle to face the way its normals do, as the shader turns the normals of
   // back faces round. Cards have no outside.
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3(), I = P.i;
@@ -151,7 +168,7 @@ function finish(P) {
 
 // A mound of lying snow around c: rx by rz across and h high, turned by rot, following whatever is
 // under it with drop(x, z) (0 at the middle). Its rim is ragged (see the snow in treeShader).
-function mound(P, c, rx, rz, h, rot, seed, drop = null, rings = 5, sides = 12) {
+export function mound(P, c, rx, rz, h, rot, seed, drop = null, rings = 5, sides = 12) {
   const start = P.count, v = new THREE.Vector3(), n = new THREE.Vector3(), cr = Math.cos(rot), sr = Math.sin(rot);
   for (let i = 0; i <= rings; i++) {
     const q = Math.sin((i / rings) * Math.PI / 2);
@@ -160,7 +177,9 @@ function mound(P, c, rx, rz, h, rot, seed, drop = null, rings = 5, sides = 12) {
       const x = Math.cos(a) * q * rx * w, z = Math.sin(a) * q * rz * w, up = Math.sqrt(Math.max(0, 1 - q * q));
       const X = x * cr - z * sr, Z = x * sr + z * cr;
       v.set(c.x + X, c.y + h * (up - 0.12) * (1 + 0.25 * noise2(x / rx * 1.4, z / rz * 1.4 + 3, seed + 1)) - (drop ? drop(X, Z) : 0), c.z + Z);
-      n.set((x / rx * cr - z / rz * sr) / rx, up / h, (x / rx * sr + z / rz * cr) / rz).normalize();
+      n.set((x / rx * cr - z / rz * sr) / rx, up / h, (x / rx * sr + z / rz * cr) / rz);
+      if (drop) { n.x += up / h * (drop(X + 0.01, Z) - drop(X - 0.01, Z)) / 0.02; n.z += up / h * (drop(X, Z + 0.01) - drop(X, Z - 0.01)) / 0.02; }
+      n.normalize();
       P.vert(v, n, COLORS.snow, 0, 0, 1, 2 + up);
     }
   }
@@ -398,7 +417,7 @@ function clod(seed) {
 // A lantern on a post, on a timber one or an iron crook: returns the post, the head that hangs
 // from its arm and the glass in it (both drawn about the hook they hang from), the hook, and the
 // flame's place below it, all in metres.
-function lantern(seed, iron) {
+function lantern(seed, iron, street = false) {
   let P = new Parts();
   const r = rng(seed), V = (x, y, z) => new THREE.Vector3(x, y, z), v = new THREE.Vector3(), n = new THREE.Vector3();
   // any geometry, in one colour
@@ -419,8 +438,16 @@ function lantern(seed, iron) {
     add(g, WOOD, (a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2, BARK);
   };
   const curve = (pts, rad, col, sides = 6, snow = 0) => tube(P, new THREE.CatmullRomCurve3(pts).getPoints(pts.length * 5), rad, rad * 0.8, sides, col, 1, snow);
-  const hook = iron ? V(0.36, 1.92, 0) : V(0.47, 1.93, 0);
-  if (iron) {
+  const hook = street ? V(0.5, 3.02, 0) : iron ? V(0.36, 1.92, 0) : V(0.47, 1.93, 0);
+  if (street) {
+    // a street lamp: a fluted iron post on a stepped foot, with a scrolled arm
+    for (const [r0, r1, y0, y1] of [[0.13, 0.12, -0.25, 0.12], [0.09, 0.075, 0.12, 0.32], [0.05, 0.036, 0.32, 3.0], [0.06, 0.06, 1.0, 1.05], [0.055, 0.055, 2.72, 2.77]]) add(new THREE.CylinderGeometry(r1, r0, y1 - y0, 10), IRON, 0, (y0 + y1) / 2, 0);
+    add(new THREE.SphereGeometry(0.055, 10, 8), IRON, 0, 3.05, 0);
+    curve([V(0, 2.74, 0), V(0.12, 2.98, 0), V(0.34, 3.16, 0), V(0.5, 3.12, 0), V(0.5, 3.04, 0)], 0.017, IRON, 7, 0.9);
+    curve([V(0, 2.4, 0), V(0.13, 2.5, 0), V(0.22, 2.68, 0), V(0.16, 2.78, 0), V(0.1, 2.72, 0), V(0.14, 2.66, 0)], 0.011, IRON, 6);
+    mound(P, V(0, 3.09, 0), 0.075, 0.075, 0.07, 0, seed, (x, z) => (x * x + z * z) * 3, 4, 10);
+    mound(P, V(0, 0.14, 0), 0.16, 0.16, 0.05, 0, seed + 1, null, 4, 12);
+  } else if (iron) {
     curve([V(0, -0.2, 0), V(0, 0.9, 0), V(0, 1.75, 0), V(0.03, 2.05, 0), V(0.16, 2.23, 0), V(0.31, 2.19, 0), V(0.38, 2.05, 0), V(0.36, 1.945, 0), V(0.31, 1.95, 0), V(0.30, 1.99, 0)], 0.016, IRON, 7, 0.9);
     curve([V(0, 1.45, 0), V(0.1, 1.55, 0), V(0.13, 1.68, 0), V(0.06, 1.73, 0), V(0.035, 1.66, 0), V(0.07, 1.64, 0)], 0.008, IRON, 5);
     for (const y of [0.62, 1.42]) add(new THREE.TorusGeometry(0.02, 0.009, 6, 12).rotateX(Math.PI / 2), IRON, 0, y, 0);
@@ -437,7 +464,7 @@ function lantern(seed, iron) {
     curve([V(0.47, 1.965, 0), V(0.47, 1.93, 0)], 0.006, IRON, 5);
   }
   // a red bow, tied where the arm meets the post
-  const bx = iron ? 0.0 : 0.0, by = iron ? 1.45 : 1.78, bz = iron ? 0.022 : 0.075;
+  const bx = 0, by = street ? 2.3 : iron ? 1.45 : 1.78, bz = street ? 0.05 : iron ? 0.022 : 0.075;
   for (const s of [-1, 1]) {
     for (const f of [1, -1]) {   // on both sides, so it shows going either way
       const z = bz * f, loop = [V(bx, by, z), V(bx + s * 0.05, by + 0.045, z + 0.018 * f), V(bx + s * 0.105, by + 0.035, z + 0.012 * f), V(bx + s * 0.1, by - 0.01, z + 0.012 * f), V(bx + s * 0.045, by - 0.012, z + 0.02 * f), V(bx, by, z + 0.005 * f)];
@@ -470,10 +497,10 @@ function lantern(seed, iron) {
   const head = finish(P);
   const glass = new THREE.CylinderGeometry(w * 0.93, w * 0.93, top - bot - 0.02, S, 1, true).translate(0, (top + bot) / 2, 0);
   glass.userData.shared = true;
-  return { post, head, glass, hook, flame: V(0, (top + bot) / 2 - 0.02, 0) };
+  return { post, head, glass, hook, flame: V(0, (top + bot) / 2 - 0.02, 0), scale: street ? 1.55 : 1 };
 }
 // a strip of ribbon along pts, w to each side, facing f along z; swallow cuts its end to a notch
-function ribbon(P, pts, w, f, swallow = false) {
+export function ribbon(P, pts, w, f, swallow = false) {
   const start = P.count, d = new THREE.Vector3(), n = new THREE.Vector3(), v = new THREE.Vector3(), c = new THREE.Color(), N = pts.length - 1;
   pts.forEach((p, i) => {
     d.subVectors(pts[Math.min(i + 1, N)], pts[Math.max(i - 1, 0)]).normalize();
@@ -502,6 +529,6 @@ export function makeFlora() {
     log: [1, 2, 3].map((k) => log(940 + k * 19)),
     boulder: [1, 2, 3, 4, 5].map((k) => boulder(60 + k * 7)),
     clod: [1, 2, 3].map((k) => clod(90 + k * 13)),
-    lantern: [lantern(31, false), lantern(47, true)],
+    lantern: [lantern(31, false), lantern(47, true), lantern(53, true, true)],
   };
 }

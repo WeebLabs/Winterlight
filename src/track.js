@@ -1,6 +1,7 @@
 import { rng, smoothstep, lerp, clamp, hash2, noise2, fbm2 } from './util.js';
 import { SECTION_TYPES } from './sections/index.js';
 import { WIND } from './world/wind.js';
+import { BRIDGE } from './world/props.js';
 
 /*
   The track is an endless trail made of sections laid end to end along one continuous
@@ -30,6 +31,10 @@ const BEHIND = 30;       // drop sections once they are this far behind
 const BUILD_MS = 2;       // time spent each frame on the section being built (ms)
 const REBASE = 1000;     // move the scene origin after this many metres
 
+// Places worth stopping for, one to most stretches of forest (sections/landmarks.js). They come up in
+// a shuffled order, each once before any comes again.
+const MARKS = ['candles', 'cabin', 'bridge', 'shrine', 'sleigh', 'bandstand'];
+
 const TONGUE = 11;         // one drift may cross the trail in every stretch this long (m)
 
 function mixStyle(a, b, t) {
@@ -53,7 +58,8 @@ export class Track {
     this.building = null;    // the section being built, as a running buildSteps()
     this.shift = { x: 0, z: 0 };
     this.forestRun = 0;
-    this.villageAfter = opts.villageAfter ?? 3 + Math.floor(this.planR() * 3);
+    this.villageAfter = opts.villageAfter ?? 2 + Math.floor(this.planR() * 2);
+    this.bag = [];
     // centreline samples, starting 20 m before s = 0
     this.clBase = -40;
     this.xs = [0];
@@ -71,7 +77,15 @@ export class Track {
     else { this.forestRun = 0; this.villageAfter = 3 + Math.floor(this.planR() * 3); }
     const def = SECTION_TYPES[type];
     const index = prev ? prev.index + 1 : 0;
+    let mark = null;
+    const m = [this.planR(), this.planR(), this.planR()];
+    if (type === 'forest' && m[0] < 0.9) {
+      if (!this.bag.length) this.bag = MARKS.map((k) => [this.planR(), k]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+      if (this.bag.at(-1) === this.lastMark) this.bag.reverse();
+      mark = { kind: (this.lastMark = this.bag.pop()), s: s0 + def.length * (0.38 + 0.3 * m[1]), side: m[2] < 0.5 ? -1 : 1 };
+    }
     return {
+      mark,
       type, def, s0, index,
       length: def.length,
       style: def.style,
@@ -101,6 +115,24 @@ export class Track {
       return mixStyle(cur.style, next.style, smoothstep(e - BLEND, e + BLEND, s));
     }
     return cur.style;
+  }
+
+  // The bridge near s, if there is one. A brook crosses the trail there: it is cut into the ground on
+  // either side of the bridge, whose road is the trail itself, humped a little.
+  bridgeNear(s) {
+    this.ensurePlan(s);
+    const m = this.plan[this.specIndexAt(s)].mark;
+    return m?.kind === 'bridge' && Math.abs(s - m.s) < 32 ? m : null;
+  }
+  // where along the trail the middle of its brook is, lat to the side, and the level of its bed
+  brookS(m, lat) { return m.s + (0.5 * m.side * lat + 2.6 * noise2(lat / 9, 3.5, this.seed + 151)) * smoothstep(2.5, 9, Math.abs(lat)); }
+  brookBed(m, lat) { return this.elevAt(m.s) + this.landH(this.brookS(m, lat), lat, this.styleAt(m.s)) - BRIDGE.depth; }
+  // the lie of the land beside the trail, without the snow's own shapes
+  landH(s, lat, st) {
+    const a = Math.abs(lat), open = Math.max(st.trailHalf + 0.6, st.clearHalf);
+    return smoothstep(open, open + 10, a) * fbm2(s / 24, lat / 24, 3, this.seed + 11) * 1.6   // rolling ground
+      + lat * 0.07 * Math.sin(s / 150 + this.ph[5]) * smoothstep(st.trailHalf, st.trailHalf + 25, a)      // the valley side tilts
+      + 7 * smoothstep(48, 90, a);                                                       // land rises at the edges
   }
 
   /* ---------------- centreline ---------------- */
@@ -167,7 +199,7 @@ export class Track {
   rowAt(s) {
     if (this.row?.s === s) return this.row;
     const sd = this.seed, st = this.styleAt(s), wind = this.windAt(s);
-    const row = { s, st, wind, elev: this.elevAt(s), mid: 0.28 * noise2(s / 12, 4.5, sd + 41), depth: 0.17 + 0.05 * noise2(s / 9, 2.5, sd + 59), sides: [], tongues: [] };
+    const row = { s, st, wind, bridge: this.bridgeNear(s), elev: this.elevAt(s), mid: 0.28 * noise2(s / 12, 4.5, sd + 41), depth: 0.17 + 0.05 * noise2(s / 9, 2.5, sd + 59), sides: [], tongues: [] };
     for (const k of [17.5, 3.5]) {   // right, left
       const up = (k === 3.5 ? -1 : 1) * wind.left * wind.expo;   // 1: this bank is upwind of the trail, -1: downwind
       row.sides.push({
@@ -239,8 +271,7 @@ export class Track {
       // the floor is packed into low humps and hollows; the shader wears the paths into it
       if (floor > 0) y += floor * (1 - this.cover) * (0.032 * noise2(s / 1.4, lat / 0.7, sd + 83) + 0.012 * noise2(s / 0.6, lat / 0.4, sd + 89));
     }
-    const open = Math.max(w + 0.6, st.clearHalf);
-    y += smoothstep(open, open + 10, a) * fbm2(s / 24, lat / 24, 3, sd + 11) * 1.6;   // rolling ground
+    y += this.landH(s, lat, st);
     const lie = smoothstep(0.1, 1.6, ed);
     if (lie > 0) {
       // sheltered snow lies in soft lumps and pillows
@@ -252,8 +283,12 @@ export class Track {
         y += 0.26 * wind.expo * ((1 - n) ** 1.6 - 0.4) * lie * (1 - smoothstep(9, 20, a));
       }
     }
-    y += lat * 0.07 * Math.sin(s / 150 + this.ph[5]) * smoothstep(w, w + 25, a);      // the valley side tilts
-    y += 7 * smoothstep(48, 90, a);                                                   // land rises at the edges
+    if (row.bridge) {
+      const m = row.bridge, ds = Math.abs(s - m.s);
+      if (a < 2.4 && ds < BRIDGE.length) y += 0.24 * Math.cos(ds / BRIDGE.length * Math.PI / 2);
+      const cut = (1 - smoothstep(0.75, 2.3, Math.abs(s - this.brookS(m, lat)))) * smoothstep(BRIDGE.half - 0.2, BRIDGE.half + 0.05, a);
+      if (cut > 0) y = lerp(y, this.brookBed(m, lat), cut);
+    }
     return y;
   }
   // the ground as someone walking feels it: evened out over a stride or two

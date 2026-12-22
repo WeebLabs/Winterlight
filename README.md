@@ -26,7 +26,8 @@ Then open `http://localhost:8766`.
 | Page option | Effect |
 | --- | --- |
 | `?seed=N` | Grows a different forest |
-| `?villages` | Puts village clearings (placeholders for now) between stretches of forest |
+| `?villages` | Reaches the first village after 100 m of forest |
+| `?novillages` | Forest all the way |
 | `?s=N` | Starts N metres along the trail |
 | `?speed=N` | Walks at N m/s (default 1.1) |
 | `?notitle` | Skips the title |
@@ -42,7 +43,31 @@ The trail is a chain of **sections** laid along one continuous centreline (`src/
 
 Each section type is declared in `src/sections/index.js` with a class, a length and a **style**: trail width, how much it winds, how hilly it is, tree density, the width of any clearing, and how much decoration it carries. The track blends styles over 30 m either side of each seam, so the path, the ground and the forest ease from one kind of place into the next.
 
-Villages slot in through this mechanism. `VillageSection` (`src/sections/village.js`) is a placeholder whose style already asks for a wider, straighter, flatter road and a 32 m clearing. The forest on either side thins out to make room for it. Building the village itself means filling that clearing in its `build()`.
+The trail reaches its first village after 200 or 300 m, and then another after every three to five stretches of forest.
+
+## Villages
+
+A village (`src/sections/village.js`) asks the track for a wider, straighter, flatter road and a 32 m clearing, and the forest on either side thins out to make room. Its `build()` fills the clearing: an arch over the road at each end, two loose rows of houses with paths, fences, lit trees and snowmen, and halfway along a square with a church, a great tree, market stalls and a well. Every village is laid out afresh from its section's seed.
+
+The houses and the church are in `src/world/buildings.js`, and the smaller things in `src/world/props.js`. `src/world/shape.js` is the workshop they are made in: boxes, bars and sheets of snow. Each is built once, at start-up, and instanced. `Decor.prop` places one, with its lamps, its strings of lights, its smoke, and its box in the bake.
+
+- **Windows** look into a room behind them. The shader follows the line of sight to the room's walls, and draws curtains, frost, and on the sill an arch of candles, a paper star or a small tree.
+- **Around a house** the ground is made level, and snow banks against the walls, deeper out of the wind (`Section.driftHouse`).
+
+## Landmarks
+
+Most stretches of forest have a place worth stopping for (`src/sections/landmarks.js`): the trail lined with candles in lanterns of ice, a woodcutter's cabin, a stone bridge over a frozen brook, a wayside shrine, a sleigh full of parcels, or a bandstand. They come up in a shuffled order, each once before any comes again. The track's plan decides which and where, because the bridge's brook is cut into the ground itself (`Track.brookS`).
+
+## Lights
+
+`src/world/decor.js` hangs them all. The forest is mostly warm white, with coloured lights now and then, and the villages have both.
+
+- **Warm-white bulbs**, on trees and strings.
+- **C9 bulbs**, the old big ones of painted glass, in red, blue, green, orange and yellow. Each is a small lamp with a shape of its own. They line eaves and gables, hang over the road, and dress some trees.
+- **Miniature lights** in the same colours, closer together, on trees and market stalls.
+- **Candles**, in clips on some trees, in lanterns of ice, on the shrine and in windows.
+
+Every light has its colour in the bake too, so coloured bulbs tint the snow and the mist around them. Where one source in the bake stands for a whole stretch of a mixed string, it takes the colours' average.
 
 ## Trees
 
@@ -76,7 +101,7 @@ The same builder makes every conifer, from options listed above `FirVariant`: fu
 - **Boulders.** Split along flat faces, with a pillow of snow on top. Large ones have smaller ones around them.
 - **Lanterns.** On timber posts or iron crooks, tied with a red bow, up to two per section. Each is a light source in the bake, and hangs free so the wind can swing it. The glass is brightest where the line of sight passes near the flame.
 
-These use the spruce shader, so they take the same baked light. Apart from the lantern flames, they are not in the bake's scene model, so they cast no baked shadows. The bare trunks of pines and other tall trees are, so they do.
+These use the spruce shader, so they take the same baked light. Apart from the lantern flames, they are not in the bake's scene model, so they cast no baked shadows. The bare trunks of pines and other tall trees are, and so are the houses, as boxes with a pitched roof.
 
 ## Wind
 
@@ -95,7 +120,7 @@ All the sound is synthesised, so there are no sound files. `src/voices.js` makes
 
 - **Wind.** Filtered pink noise: a low body, the sough of the needles, whose pitch rises with the gust, and a thin hiss at its height. Each ear listens to the gusts 13 m out on its own side, so a gust crosses from one side to the other as the trees bend.
 - **Footsteps.** Hundreds of tiny clicks and a creak of packing snow, in time with the distance walked. They are deeper and duller where a drift covers the trail.
-- **Things in the scene.** Snow sliding from a branch, baubles touching when a gust stirs a decorated tree, and lantern hooks squeaking after a wide swing. Each is placed where it happens, and is fainter and duller with distance.
+- **Things in the scene.** Snow sliding from a branch, baubles touching when a gust stirs a decorated tree, and lantern hooks squeaking after a wide swing. Each is placed where it happens, and is fainter and duller with distance. A village's church bell strikes six slow notes as one comes near.
 - **An owl,** far off, every few minutes, between gusts.
 
 `GAIN` in `src/sound.js` sets the balance. The volume and whether the sound is on are remembered between visits. Sound stops while the page is hidden.
@@ -146,7 +171,7 @@ Measured on an Apple M1 Max in headless Chrome, on a 60 Hz clock:
 
 The two versions were timed in turn, twice each. While the laptop is busy or throttled, readings can be two or three times higher.
 
-The drifts and the new trail have only been timed while the GPU was busy with other work. Run in turn with the version before them at 1656 × 1626, they made a frame up to about 20% slower, and typically about 10%. The later rebuild of the trees draws around a million more triangles a frame, but its GPU time, also measured on a busy machine, was within the noise. The mixed forest draws about the same number of triangles as the one before it, in about 70 more draw calls, and has not been timed reliably yet. The table needs repeating on an idle machine.
+The drifts and the new trail have only been timed while the GPU was busy with other work. Run in turn with the version before them at 1656 × 1626, they made a frame up to about 20% slower, and typically about 10%. The later rebuild of the trees draws around a million more triangles a frame, but its GPU time, also measured on a busy machine, was within the noise. The mixed forest draws about the same number of triangles as the one before it, in about 70 more draw calls, and has not been timed reliably yet. Lighting a stretch of forest costs up to about 5% more now that lights have colours, and a village costs about one and a half times as much as a stretch of forest. A village draws fewer triangles than the forest (about 2.5 million against 3.2 million) in a similar number of draw calls. The table needs repeating on an idle machine.
 
 - **Wind.** Swaying everything adds about 0.1 ms to a frame of about 6 ms at 1656 × 1626, timed in turn with the version before it.
 - **Walking.** Over 40 s at 1600 × 900 and twice the usual speed, with sections baking along the way, no frame in 2,400 took longer than 20 ms. This still holds with the wind and the sound on.
@@ -171,9 +196,12 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 | `src/post.js` | Lit mist, bloom, tone mapping, vignette and grain |
 | `src/sound.js` | What the walker hears: the wind, footsteps and the sounds of the scene |
 | `src/voices.js`, `src/synth.js` | The synthesised sounds, and the worker that makes them |
-| `src/sections/` | Section types: the base class, forest and the village placeholder |
+| `src/sections/` | Section types: the base class, the forest and its landmarks, and the village |
 | `src/world/trees.js` | The procedural conifers and their needle textures |
 | `src/world/flora.js` | Shrubs, birches, dead wood, boulders, lanterns and the twig texture |
+| `src/world/shape.js` | The workshop for building things from simple solids |
+| `src/world/buildings.js` | Houses, the church, windows, garlands and wreaths |
+| `src/world/props.js` | Market stalls, the bridge, the sleigh and other things around the houses and the trail |
 | `src/world/decor.js` | Bulbs, lanterns, string lights, garlands, decorated trees, ornaments and stars |
 | `src/world/wind.js` | The wind, for the shaders and for the script |
 | `src/world/kit.js` | Shared materials and shaders (trees, ground snow and trail, bulbs, haze) |

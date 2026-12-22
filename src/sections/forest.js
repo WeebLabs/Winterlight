@@ -1,5 +1,6 @@
 import { Section } from './base.js';
-import { Decor } from '../world/decor.js';
+import { Decor, WARM, CLASSIC } from '../world/decor.js';
+import { addLandmark } from './landmarks.js';
 import { rng, pick, TAU } from '../util.js';
 
 /*
@@ -21,6 +22,9 @@ export class ForestSection extends Section {
     const decor = new Decor(this, r);
     const live = () => items.filter((it) => !it.dead);
 
+    /* ---- a place worth stopping for ---- */
+    if (this.spec.mark) addLandmark(this, decor, items, this.spec.mark, r);
+
     /* ---- decorated trees ---- */
     const want = [r() < 0.8, r() < 0.3];
     want.forEach((on, k) => {
@@ -32,6 +36,7 @@ export class ForestSection extends Section {
       const H = 6.5 + r() * 3, wf = 0.95 + r() * 0.12;
       const a = Math.max(st.trailHalf, st.clearHalf) + 0.6 + 0.31 * H * wf + (k ? 9 + r() * 10 : 1 + r() * 2.5);
       const lat = side * a, room = 0.36 * H * wf;
+      if (this.zones.some(([zs, zl, q]) => Math.hypot(zs - s, zl - lat) < q + room)) return;
       // make room, and clear the view to it from the trail
       for (const it of items) {
         if (it.dead) continue;
@@ -42,7 +47,8 @@ export class ForestSection extends Section {
       const it = this.treeItem(s, lat, H, wf, r() * TAU, pick(r, kit.trees.showy), 'hi', 'lit', 1);
       it.used = true;
       items.push(it);
-      decor.christmasTree(it);
+      const how = r();
+      decor.christmasTree(it, false, how < 0.62 ? 'warm' : how < 0.76 ? 'candle' : how < 0.89 ? 'mini' : 'c9');
     });
 
     /* ---- a small tree lit far back in the woods, where there is a gap to see it through ---- */
@@ -50,7 +56,7 @@ export class ForestSection extends Section {
       let best = null;
       for (let n = 0; n < 14; n++) {
         const s = this.s0 + 8 + r() * (this.length - 16), side = r() < 0.5 ? -1 : 1, a = 15 + r() * 22, H = 3 + r() * 2.5;
-        if (T.styleAt(s).decor < 0.5 || a < T.clearAt(s) + 8) continue;
+        if (T.styleAt(s).decor < 0.5 || a < T.clearAt(s) + 8 || this.zones.some(([zs, zl, q]) => Math.hypot(zs - s, zl - side * a) < q + 2)) continue;
         // the trees standing between it and someone coming up the trail, 8 to 26 m short of it
         const block = [];
         for (const it of items) {
@@ -79,12 +85,13 @@ export class ForestSection extends Section {
       const near = live()
         .filter((it) => !it.used && Math.sign(it.lat) === side && it.H >= 3.2 && Math.abs(it.lat) < T.clearAt(it.s) + 7)
         .sort((a, b) => a.s - b.s);
-      let chain = false;
+      let chain = false, set = WARM;
       for (let i = 0; i + 1 < near.length; i++) {
         const A = near[i], B = near[i + 1];
         const d = A.pos.distanceTo(B.pos);
         if (d < 2.5 || d > 13 || r() > (chain ? 0.65 : 0.36) * T.styleAt(A.s).decor) { chain = false; continue; }
-        decor.span(decor.anchor(A, B.pos, 1.9 + r() * 1.1), A, decor.anchor(B, A.pos, 1.9 + r() * 1.1), B, 0.08 + r() * 0.06);
+        if (!chain) set = r() < 0.2 ? CLASSIC : WARM;
+        decor.span(decor.anchor(A, B.pos, 1.9 + r() * 1.1), A, decor.anchor(B, A.pos, 1.9 + r() * 1.1), B, 0.08 + r() * 0.06, set);
         chain = true;
       }
     }
@@ -116,7 +123,7 @@ export class ForestSection extends Section {
       if (it.used || it.v.o.base > 0.14 || it.H < 1.4 || it.H > 10 || Math.abs(it.lat) > T.clearAt(it.s) + 9) continue;
       if (r() < 0.17 * T.styleAt(it.s).decor) {
         it.used = true;
-        decor.garland(it);
+        decor.garland(it, r() < 0.2 ? CLASSIC : WARM);
       }
     }
 
@@ -124,7 +131,8 @@ export class ForestSection extends Section {
     for (let k = 0; k < 2; k++) {
       const s = this.s0 + 12 + (k + r()) * (this.length - 24) / 2, st = T.styleAt(s);
       if (r() > (k ? 0.45 : 0.75) * st.decor) continue;
-      decor.lantern(s, (r() < 0.5 ? -1 : 1) * (st.trailHalf + 0.75 + r() * 0.4));
+      const lat = (r() < 0.5 ? -1 : 1) * (st.trailHalf + 0.75 + r() * 0.4);
+      if (!this.zones.some(([zs, zl, q]) => Math.hypot(zs - s, zl - lat) < q + 0.4)) decor.lantern(s, lat);
     }
 
     this.scatterFlora(items);

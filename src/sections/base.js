@@ -51,6 +51,8 @@ export class Section {
     this.updaters = [];           // per-frame callbacks (t, camera)
     this.items = [];              // its trees, which neighbouring sections' bakes also trace
     this.piles = [];              // things standing in the snow, which it drifts around (see driftAround)
+    this.solids = [];             // houses, as boxes that stop light in the bakes (see gi.js)
+    this.zones = [];              // [s, lat, radius] of places kept clear of trees and undergrowth
     this.emit = null;             // its bulbs, as light sources for the bakes
     this.voices = [];             // things in it that make a sound: { kind, p } in its own coordinates (see sound.js)
     this.lmS0 = this.s0 - Math.floor(this.s0 / 4096) * 4096;   // s0 as the ground shader sees it
@@ -171,6 +173,8 @@ export class Section {
   // thing has a hollow scoured in front of it and round its sides, and trails a tapering tail of
   // snow behind it, longer the more exposed the place is.
   driftAround(o, G, E, ns, nl) {
+    if (o.kind === 'house') return this.driftHouse(o, G, E, ns, nl);
+    if (o.kind === 'path') return this.treadPath(o, G, E, ns, nl);
     if (Math.abs(o.lat) > 16) return;
     const T = this.track, wd = T.windAt(o.s), x = wd.expo, z = o.size, sd = T.seed;
     const R = o.kind === 'tree' ? Math.max(0.35, z * 0.31) : o.kind === 'boulder' ? z * 0.52 : o.kind === 'stump' ? z * 0.6 : o.kind === 'log' ? z * 1.1 : o.kind === 'shrub' ? z * 0.38 : 0.12;
@@ -202,6 +206,50 @@ export class Section {
         if (scoop) y -= scoop * Math.exp(-(((f - 1.15) / 0.35) ** 2)) * smoothstep(0.35, -0.5, dn / (r + 1e-3));
         G[g * 3 + 1] += y * keep;
       }
+    }
+  }
+
+  // The points of the grid within `reach` of (s, lat): fn(index of its height, s, lat, how far it may
+  // be changed, which falls to nothing on the trail and at the ends of the section)
+  near(s0, lat0, reach, E, ns, nl, fn) {
+    const i0 = Math.max(-1, Math.floor((s0 - reach - this.s0) / ROW)), i1 = Math.min(ns + 1, Math.ceil((s0 + reach - this.s0) / ROW));
+    for (let i = i0; i <= i1; i++) {
+      const s = this.s0 + i * ROW, end = smoothstep(ROW, 1.5, Math.min(s - this.s0, this.s1 - s));
+      if (end <= 0) continue;
+      for (let j = 0; j < nl; j++) {
+        if (Math.abs(LATS[j] - lat0) > reach) continue;
+        const g = (i + 1) * nl + j, keep = end * smoothstep(-0.05, 0.45, E[g]);
+        if (keep > 0) fn(g * 3 + 1, s, LATS[j], keep);
+      }
+    }
+  }
+  // Around a house the ground is made level, with snow banked against its walls, more on the side out
+  // of the wind and less in front, where people come and go. o is what Decor.prop leaves in piles.
+  driftHouse(o, G, E, ns, nl) {
+    const wd = this.track.windAt(o.s), sd = this.track.seed;
+    this.near(o.s, o.lat, Math.hypot(o.hw, o.hd) + 4, E, ns, nl, (g, s, lat, keep) => {
+      const ds = s - o.s, dl = lat - o.lat, z = -o.st * ds - o.g * o.ct * dl, x = o.ct * ds - o.g * o.st * dl;
+      const ex = Math.abs(x) - o.hw, ez = Math.abs(z) - o.hd, d = Math.hypot(Math.max(ex, 0), Math.max(ez, 0)), lee = clamp((ds * wd.along + dl * wd.left) / Math.hypot(ds, dl, 1), -1, 1);
+      const front = z > o.hd ? 0.35 : 1, bank = d > 0 ? (0.3 + 0.22 * lee) * front * Math.exp(-(((d - 0.15) / 0.8) ** 2)) * (1 + 0.6 * noise2(s / 1.1, lat / 1.1, sd + 171)) : 0;
+      G[g] = lerp(G[g], o.y + 0.02 + bank, keep * (1 - smoothstep(0.8, 3.8, d)));
+    });
+  }
+  // a path trodden through the snow from (s, lat) to (s1, lat1)
+  treadPath(o, G, E, ns, nl) {
+    const ds = o.s1 - o.s, dl = o.lat1 - o.lat, L2 = ds * ds + dl * dl, sd = this.track.seed;
+    this.near((o.s + o.s1) / 2, (o.lat + o.lat1) / 2, Math.sqrt(L2) / 2 + 1.6, E, ns, nl, (g, s, lat, keep) => {
+      const t = clamp(((s - o.s) * ds + (lat - o.lat) * dl) / L2, 0, 1), d = Math.hypot(s - o.s - t * ds, lat - o.lat - t * dl) + 0.12 * noise2(s / 0.9, lat / 0.9, sd + 181);
+      G[g] += keep * (-0.15 * (1 - smoothstep(0.42, 0.72, d)) + 0.07 * Math.exp(-(((d - 0.85) / 0.22) ** 2)) + (d < 0.5 ? 0.035 * noise2(s / 0.3, lat / 0.3, sd + 183) : 0));
+    });
+  }
+  // Clears room for something of radius r at (s, lat), and the view to it for someone coming up the trail.
+  makeRoom(items, s, lat, r, view = [3, 8, 14, 20, 26]) {
+    this.zones.push([s, lat, r]);
+    for (const it of items) {
+      if (it.dead) continue;
+      if (Math.hypot(it.s - s, it.lat - lat) < r + it.low * 0.9) { it.dead = true; continue; }
+      const f = it.lat / lat;
+      if (f > 0.03 && f < 1) for (const back of view) if (Math.abs(it.s - s + back * (1 - f)) < Math.max(0.3, it.low * 0.85) + r * 0.3 * f) it.dead = true;
     }
   }
 
@@ -374,7 +422,7 @@ export class Section {
       push(list[Math.floor(h * list.length) % list.length], new THREE.Matrix4().compose(new THREE.Vector3(w.x - this.ox, w.y - sink, w.z - this.oz), q, sc.set(size, sy, size)), shade, flex);
     };
     // is there room for something of radius rad here, clear of the trees' lower branches?
-    const solid = [];
+    const solid = this.zones.slice();
     const free = (s, lat, rad, tuck) => !items.some((it) => !it.dead && Math.hypot(it.s - s, it.lat - lat) < it.low * tuck + rad)
       && !solid.some((o) => Math.hypot(o[0] - s, o[1] - lat) < o[2] + rad * 0.6);
     const i0 = Math.round(this.s0 / 2), i1 = Math.round(this.s1 / 2);

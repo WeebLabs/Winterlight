@@ -246,7 +246,7 @@ export class Parts {
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
-export const BARK = 1.06, STONE = 1.12;   // kinds of plain surface the shader gives a texture (see treeShader in kit.js)
+export const TIMBER = 0.95, BARK = 1.06, STONE = 1.12;   // kinds of plain surface the shader gives a texture (see treeShader in kit.js)
 
 /*
   One tree, one unit tall, at every level of detail. Beside the shape of a healthy spruce, the
