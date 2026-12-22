@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { VOL_H } from './gi.js';
-import { COLORS, FOG_DENSITY, MOON_DIR, MIST } from './config.js';
+import { COLORS, FOG_DENSITY, MOON_DIR, MIST, GRADE } from './config.js';
 
 /*
   Everything after the scene is drawn, in four steps:
@@ -68,8 +68,8 @@ void main() {
     if (h < 0.0 || h > ${(VOL_H * 1.15).toFixed(1)}) continue;
     // thin haze everywhere, and a low, slowly drifting mist over the snow
     vec3 q = p + uShift;
-    float n1 = textureLod(tNoise, vec3(q.xz + vec2(uTime * 0.35, uTime * 0.2), h * 2.0 + uTime * 0.12).xzy / 64.0, 0.0).r;
-    float n2 = textureLod(tNoise, vec3(q.xz + vec2(uTime * 0.6, uTime * 0.1), h * 2.0 - uTime * 0.1).xzy / 16.0, 0.0).r;
+    float n1 = textureLod(tNoise, vec3(q.xz - vec2(uTime * 0.32, uTime * 0.24), h * 2.0 + uTime * 0.12).xzy / 64.0, 0.0).r;
+    float n2 = textureLod(tNoise, vec3(q.xz - vec2(uTime * 0.55, uTime * 0.35), h * 2.0 - uTime * 0.1).xzy / 16.0, 0.0).r;
     float lump = smoothstep(0.38, 0.72, n1 * 0.65 + n2 * 0.35);
     float sig = uMist * (exp(-h / 9.0) * (0.55 + 0.9 * lump) + uGround * lump * exp(-h / 0.9));
     float l = clamp(h / ${VOL_H.toFixed(1)} * uGIVolDim.z - 0.5, 0.0, uGIVolDim.z - 1.0);
@@ -77,7 +77,9 @@ void main() {
     vec2 c = clamp(uv, 0.5 / uGIVolDim.xy, 1.0 - 0.5 / uGIVolDim.xy);
     vec4 v0 = textureLod(tGIV0, (vec2(mod(ly, uGIVolTiles.x), floor(ly / uGIVolTiles.x)) + c) / uGIVolTiles, 0.0);
     float fog = uFogD * t;
-    sum += sig * (v0.rgb + v0.a * uMoonE * ph) * exp(-fog * fog) * dt * smoothstep(MAXD, MAXD * 0.7, t);
+    // the probes blur the edges of the moon's shafts, so they are sharpened again here
+    float beam = smoothstep(0.12, 0.8, v0.a);
+    sum += sig * (v0.rgb + beam * uMoonE * ph) * exp(-fog * fog) * dt * smoothstep(MAXD, MAXD * 0.7, t);
   }
   o0.rgb = sum;
 }`;
@@ -178,6 +180,7 @@ out vec4 o0;
 uniform sampler2D tScene, tBloom;
 uniform vec2 uBloomPx;
 uniform float uTime, uAspect, uExposure, uBloom;
+uniform vec2 uGrade;   // contrast, and the brightness it leaves alone
 ${VOL_AT}
 vec3 aces(vec3 c) {   // Stephen Hill's fit
   c = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777) * c;
@@ -191,10 +194,14 @@ void main() {
   c += b * uBloom;
   vec2 d = vUv - 0.5; d.x *= uAspect;
   c *= 1.0 - 0.5 * smoothstep(0.35, 1.15, length(d));
+  // Contrast, by brightness alone so colours keep their hue: shadows sink and pools of light
+  // stand out. It eases off in the highlights, which the tone curve then rolls away.
+  float y = max(dot(c, vec3(0.2126, 0.7152, 0.0722)) / uGrade.y, 1e-4);
+  c *= pow(min(y, 4.0), uGrade.x - 1.0);
   c = aces(c * uExposure);
   // a touch more colour in the lights, and lifted, faintly blue shadows
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  c = mix(vec3(l), c, 1.04);
+  c = mix(vec3(l), c, 1.12);
   c = max(c, 0.0) + vec3(0.0008, 0.0014, 0.0030) * (1.0 - l);
   c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
   float n = fract(sin(dot(gl_FragCoord.xy + fract(uTime * 7.13) * vec2(91.7, 37.3), vec2(12.9898, 78.233))) * 43758.5453);
@@ -263,7 +270,7 @@ export function makePost(renderer, scene, camera, kit, track) {
   });
   const mFinal = mat(FINAL_FRAG, {
     tScene: { value: sceneRT.texture }, tBloom: { value: chain[0].texture }, uBloomPx: v2(), ...volU,
-    uTime: { value: 0 }, uAspect: { value: 1 }, uExposure: { value: 1.2 }, uBloom: { value: 0.16 },
+    uTime: { value: 0 }, uAspect: { value: 1 }, uExposure: { value: GRADE.exposure }, uGrade: { value: new THREE.Vector2(GRADE.contrast, GRADE.middle) }, uBloom: { value: 0.16 },
   });
 
   const tri = new THREE.BufferGeometry();

@@ -212,9 +212,10 @@ function clod(seed) {
   return g;
 }
 
-// A lantern on a post: returns the post, the glass, and where the flame sits (all in metres).
+// A lantern on a post: returns the post, the head that hangs from its arm and the glass in it (both
+// drawn about the hook they hang from), the hook, and the flame's place below it, all in metres.
 function lantern() {
-  const parts = [];
+  let parts = [];
   const add = (g, col, x, y, z, rz = 0) => {
     if (rz) g.rotateZ(rz);
     g.translate(x, y, z);
@@ -233,17 +234,23 @@ function lantern() {
   add(B(0.52, 0.045, 0.045), WOOD, 0.22, 1.98, 0);
   add(new THREE.SphereGeometry(0.5, 14, 6, 0, TAU, 0, Math.PI / 2).scale(0.5, 0.07, 0.075), COLORS.snow, 0.26, 2.0, 0);
   add(B(0.36, 0.03, 0.03), WOOD, 0.13, 1.84, 0, 0.8);
+  const merge = () => {
+    const g = mergeGeometries(parts, false);
+    g.computeBoundingSphere();
+    g.userData.shared = true;
+    parts = [];
+    return g;
+  };
+  const post = merge(), hook = new THREE.Vector3(0.43, 1.97, 0);
   add(new THREE.CylinderGeometry(0.006, 0.006, 0.12, 5), IRON, 0.43, 1.91, 0);
   add(new THREE.ConeGeometry(0.125, 0.09, 4, 1).rotateY(Math.PI / 4), IRON, 0.43, 1.815, 0);
   add(new THREE.SphereGeometry(0.095, 12, 6, 0, TAU, 0, Math.PI / 2).scale(1, 0.62, 1), COLORS.snow, 0.43, 1.822, 0);
   add(B(0.16, 0.025, 0.16), IRON, 0.43, 1.535, 0);
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) add(B(0.014, 0.23, 0.014), IRON, 0.43 + sx * 0.066, 1.655, sz * 0.066);
-  const post = mergeGeometries(parts, false);
-  post.computeBoundingSphere();
-  post.userData.shared = true;
-  const glass = new THREE.BoxGeometry(0.115, 0.2, 0.115).translate(0.43, 1.655, 0);
+  const head = merge().translate(-hook.x, -hook.y, 0);
+  const glass = new THREE.BoxGeometry(0.115, 0.2, 0.115).translate(0, 1.655 - hook.y, 0);
   glass.userData.shared = true;
-  return { post, glass, flame: new THREE.Vector3(0.43, 1.65, 0) };
+  return { post, head, glass, hook, flame: new THREE.Vector3(0, 1.65 - hook.y, 0) };
 }
 
 export function makeFlora() {

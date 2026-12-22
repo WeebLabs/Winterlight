@@ -34,6 +34,12 @@
   #title .load { width: 160px; height: 1px; margin: 26px auto 0; background: rgba(243, 230, 210, 0.15); transition: opacity 1s ease; }
   #title .load i { display: block; width: 0; height: 100%; background: rgba(243, 230, 210, 0.7); transition: width 0.3s ease; }
   #title.gone .load { opacity: 0; }
+  #note {
+    position: fixed; left: 50%; bottom: 34px; transform: translateX(-50%); pointer-events: none;
+    color: #f3e6d2; font: 400 13px/1.4 ui-sans-serif, system-ui, sans-serif; letter-spacing: 0.08em;
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.7); opacity: 0; transition: opacity 0.9s ease;
+  }
+  #note.on { opacity: 0.8; transition-duration: 0.25s; }
   #err {
     position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: 32em; padding: 0 16px;
     color: #cfd8e8; font: 15px/1.5 ui-sans-serif, system-ui, sans-serif; text-align: center;
@@ -55,6 +61,7 @@
 <body>
 <canvas id="c"></canvas>
 <div id="title"><div class="card"><h1>Winterlight</h1><div class="sub">A walk through the winter woods</div><div class="load" role="progressbar" aria-label="Lighting the forest"><i id="title-bar"></i></div></div></div>
+<div id="note" role="status"></div>
 <div id="err" hidden></div>
 <script>
   // The scene is made of ES modules, which browsers will not load from file:// pages.

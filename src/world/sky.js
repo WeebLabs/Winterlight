@@ -116,8 +116,8 @@ export function makeSky() {
 
         /* thin cloud on a flat layer overhead, so it stretches toward the horizon */
         vec2 cp = d.xz / (e + 0.16);
-        float c1 = nz(cp * 0.085 + uTime * vec2(0.00045, 0.0003), 0.0).r;
-        float c2 = nz(cp * vec2(0.21, 0.27) + uTime * vec2(0.0009, 0.0004) + c1 * 0.12, 0.0).g;
+        float c1 = nz(cp * 0.085 - uTime * vec2(0.00045, 0.0003), 0.0).r;
+        float c2 = nz(cp * vec2(0.21, 0.27) - uTime * vec2(0.0009, 0.0004) + c1 * 0.12, 0.0).g;
         float cl = smoothstep(0.44, 0.78, c1 * 0.62 + c2 * 0.42) * smoothstep(0.0, 0.12, e);
         float edge = cl * (1.0 - cl) * 4.0;
         vec3 clCol = uHorizon * 0.85 + vec3(0.030, 0.042, 0.070) + vec3(0.13, 0.16, 0.22) * (pow(md, 5.0) * 0.5 + pow(md, 60.0) * 3.0) * (0.45 + 0.55 * edge);

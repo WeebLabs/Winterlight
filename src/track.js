@@ -1,5 +1,6 @@
 import { rng, smoothstep, lerp, clamp, hash2, noise2, fbm2 } from './util.js';
 import { SECTION_TYPES } from './sections/index.js';
+import { WIND } from './world/wind.js';
 
 /*
   The track is an endless trail made of sections laid end to end along one continuous
@@ -29,7 +30,6 @@ const BEHIND = 30;       // drop sections once they are this far behind
 const BUILD_MS = 2;       // time spent each frame on the section being built (ms)
 const REBASE = 1000;     // move the scene origin after this many metres
 
-export const WIND = [0.8, 0.6];   // the direction the wind blows, in world x and z (the ground shader's ripples use it too)
 const TONGUE = 11;         // one drift may cross the trail in every stretch this long (m)
 
 function mixStyle(a, b, t) {

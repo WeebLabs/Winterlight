@@ -1,8 +1,7 @@
 import * as THREE from 'three';
 import { VOL_H, makeGIState } from '../gi.js';
 import { MOON_DIR } from '../config.js';
-import { noise2 } from '../util.js';
-import { WIND } from '../track.js';
+import { WIND } from './wind.js';
 import { makeFlakeTexture, CELLS, CLUMPS } from './flakes.js';
 
 /*
@@ -12,8 +11,8 @@ import { makeFlakeTexture, CELLS, CLUMPS } from './flakes.js';
   Snowfall: two boxes of snow that travel with the camera, a small dense one for the flakes near
   enough to have a shape, and a large sparse one for the specks beyond. Most flakes are ragged
   clumps of crystals and a few are single crystals (flakes.js). Each turns over as it falls:
-  the big clumps drop fastest, and the flat crystals sway most. They ride a shared wind that
-  gusts, and slow eddies that carry neighbours along together. A flake is drawn out along its
+  the big clumps drop fastest, and the flat crystals sway most. They ride the wind that sways
+  the trees (wind.js), and slow eddies that carry neighbours along together. A flake is drawn out along its
   path by the distance it covers while a shutter is open, and the ones right by the lens are out
   of focus.
 
@@ -198,15 +197,14 @@ export class Snowfall {
     this.t = null;
   }
   // t is the walk's own time, which stops while it is paused; sec is the section the camera is
-  // in: its baked light covers both boxes; expo is how exposed the trail is to the wind here
-  update(t, camera, shift, sec, expo) {
+  // in: its baked light covers both boxes
+  update(t, camera, shift, sec, wind) {
     const u = this.shared, p = camera.position, dt = this.t === null ? 0 : Math.min(0.1, Math.max(0, t - this.t));
     this.t = t;
     u.uFall.value = mod(t / FALL_T, 1);
     u.uTurn.value = mod(t / TURN_T, 1);
-    // a light wind that swells and drops, stronger where the trail lies open
-    const gust = Math.max(0, 0.45 + 0.75 * noise2(t / 6.5, 3.5, 71) + 0.3 * noise2(t / 1.9, 8.5, 72));
-    this.wind = (0.14 + 0.18 * expo) + gust * (0.22 + 0.5 * expo);
+    // a slight drift that never stops, and the gust passing over the walker
+    this.wind = 0.14 + 0.18 * wind.expo + 1.1 * wind.gustAt(p.x, p.z);
     u.uWindV.value.set(WIND[0], WIND[1]).multiplyScalar(this.wind);
     const x = p.x + shift.x, z = p.z + shift.z, v = u.uCamV.value;
     if (dt > 0) {
@@ -262,7 +260,7 @@ export class Powder {
           vec3 p = position;
           p.y -= vt * (t - (1.0 - exp(-t * 3.0)) / 3.0);
           p += (vec3(aSeed.z, aSeed.w, aSeed.x) - 0.5) * vec3(0.9, 0.3, 0.9) * (1.0 - exp(-t * 0.8)) * (0.5 + fine);
-          p.x += t * 0.16 * fine;
+          p.xz += vec2(${WIND[0].toFixed(2)}, ${WIND[1].toFixed(2)}) * t * 0.3 * fine;
           vec4 mv = viewMatrix * vec4(p, 1.0);
           float depth = max(-mv.z, 0.05);
           float px = mix(0.022, 0.12, fine * fine) * (1.0 + life * fine) * uPxScale / depth, sz = max(px, 1.2), k = px / sz;
@@ -305,6 +303,7 @@ export class Powder {
     }
     P.needsUpdate = B.needsUpdate = true;
     this.last = now;
+    this.cue?.('shed', v.set(0, u, 0).applyMatrix4(it.m).add(sec.group.position), Math.min(1.3, it.H / 7));
   }
 
   // the tree under a ray, and how far up it: the ray against each crown's cone
@@ -328,12 +327,13 @@ export class Powder {
     return best;
   }
 
-  update(t, camera, track, sec) {
+  update(t, camera, track, sec, wind) {
     this.uniforms.uTime.value = t;
     if (sec?.gi.baked) for (const k of GI_KEYS) this.uniforms[k].value = sec.gi.uniforms[k].value;
     this.points.visible = t - this.last < LIFE;
-    if (t > this.auto) {   // now and then a branch lets go by itself, somewhere ahead
-      this.auto = t + 10 + Math.random() * 16;
+    // now and then a branch lets go by itself, somewhere ahead, and sooner in a gust
+    if (t > this.auto || (t > this.auto - 9 && wind.gustAt(camera.position.x, camera.position.z) > 0.55)) {
+      this.auto = t + 14 + Math.random() * 16;
       const c = [];
       for (const s of track.live) for (const it of s.items) {
         const d = it.s - track.camS;

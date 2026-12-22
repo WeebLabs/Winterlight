@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { makeKit } from './world/kit.js';
 import { makeSky } from './world/sky.js';
 import { Snowfall, Powder } from './world/snowfall.js';
+import { Wind } from './world/wind.js';
+import { Sound } from './sound.js';
 import { Track } from './track.js';
 import { GIBaker, makeGIState } from './gi.js';
 import { makePost } from './post.js';
@@ -17,6 +19,8 @@ window.__winterStarted = true;
    ?speed=N       walking speed in m/s
    ?notitle       skip the title
    ?freeze        hold still (for screenshots)
+   ?sound         try to start the sound without waiting for a click
+   ?nosound       no sound at all
 */
 const q = new URLSearchParams(location.search);
 const opts = {
@@ -47,6 +51,7 @@ scene.fog = new THREE.FogExp2(COLORS.fog, FOG_DENSITY);
 const camera = new THREE.PerspectiveCamera(52, 1, 0.08, 500);
 
 const kit = makeKit();
+const wind = kit.wind = new Wind(kit.U, reduceMotion ? 0.4 : 1);
 const sky = makeSky();
 scene.add(sky);
 
@@ -63,6 +68,9 @@ track.onDropped = (sec) => baker.cancel(sec);
 const snow = new Snowfall(kit);
 const powder = new Powder(kit);
 scene.add(snow.object, powder.points);
+// things in the scene that make a sound report it here
+const sound = q.has('nosound') || opts.freeze ? null : new Sound();
+kit.cue = powder.cue = (kind, p, force) => sound?.cue(kind, p, force, camera);
 const post = makePost(renderer, scene, camera, kit, track);
 
 /* ---------------- size and adaptive resolution ---------------- */
@@ -148,7 +156,35 @@ window.addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === 'f' || e.key === 'F') toggleFull();
   else if (e.key === ' ') { paused = !paused; e.preventDefault(); }
+  else if (sound && (e.key === 's' || e.key === 'S')) {
+    if (e.repeat) return;
+    sound.toggle();
+    say(sound.on ? `Sound ${Math.round(sound.volume * 100)}%` : 'Sound off');
+  } else if (sound && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    sound.setVolume(sound.volume + (e.key === 'ArrowUp' ? 0.05 : -0.05));
+    say(sound.on ? `Sound ${Math.round(sound.volume * 100)}%` : 'Sound off');
+    e.preventDefault();
+  }
 });
+// The first click or key press starts the sound (S has its own say, above).
+if (sound) {
+  const wake = (e) => {
+    if (e.type === 'keydown' && (e.key === 's' || e.key === 'S' || e.metaKey || e.ctrlKey || e.altKey)) return;
+    if (!sound.on || sound.live) return;
+    sound.start();
+    noteEl.classList.remove('on');
+  };
+  for (const ev of ['pointerdown', 'pointerup', 'keydown']) window.addEventListener(ev, wake, true);
+}
+// a few words at the foot of the page, for a moment
+const noteEl = document.getElementById('note');
+let noteT = null;
+function say(text, ms = 1600) {
+  noteEl.textContent = text;
+  noteEl.classList.add('on');
+  clearTimeout(noteT);
+  noteT = setTimeout(() => noteEl.classList.remove('on'), ms);
+}
 window.addEventListener('dblclick', toggleFull);
 function toggleFull() {
   if (document.fullscreenElement) document.exitFullscreen?.();
@@ -173,6 +209,7 @@ function clearTitle() {
   titleEl.classList.add('gone');
   canvas.classList.remove('soft');
   setTimeout(() => titleEl.remove(), 2600);
+  if (sound?.on) setTimeout(() => { if (!sound.live) say('Click for sound', 6000); }, 2200);
 }
 if (titleOn) {
   titleEl.addEventListener('pointerdown', clearTitle);
@@ -218,6 +255,7 @@ async function start() {
   track.camS = camS;
   track.fill(camS);
   placeCamera(0);
+  wind.update(simT, track.shift, track.windAt(camS).expo);
   const warm = warmupGroup();
   for (const sec of track.live) sec.group.visible = true;   // compile against the real scene
   scene.add(warm);
@@ -257,6 +295,7 @@ function bakeFirst(now) {
     window.__progsBefore = renderer.info.programs.length;
   }
   ready = true;
+  if (sound && q.has('sound')) sound.start();
   last = now;
   requestAnimationFrame(loop);
 }
@@ -277,12 +316,14 @@ function loop(now) {
   track.camS = camS;
   track.update(camS);
   kit.U.uLodNow.value = now / 1000;
+  const here = track.live.find((s) => camS < s.s1);
+  wind.update(simT, track.shift, track.windAt(camS).expo);
   for (const sec of track.live) sec.update(simT, camera);
   kit.U.uTime.value = simT;
   sky.userData.update(simT, dt, camera);
-  const here = track.live.find((s) => camS < s.s1);
-  snow.update(simT, camera, track.shift, here, track.windAt(camS).expo);
-  powder.update(simT, camera, track, here);
+  snow.update(simT, camera, track.shift, here, wind);
+  powder.update(simT, camera, track, here, wind);
+  sound?.update(dt, { wind, camera, track, camS, paused });
   post.render(clock);
   const job = baker.jobs[0];
   baker.step(raw, 1, !!job && job.sec.s0 < camS + 200);
@@ -303,5 +344,5 @@ function loop(now) {
 }
 
 // for debugging from the console
-window.__winter = { THREE, renderer, scene, camera, track, kit, post, baker, sky, snow, powder, placeCamera, look: opts.look, get s() { return camS; }, set s(v) { camS = v; } };
+window.__winter = { THREE, renderer, scene, camera, track, kit, post, baker, sky, snow, powder, wind, sound, placeCamera, look: opts.look, get s() { return camS; }, set s(v) { camS = v; } };
 start();

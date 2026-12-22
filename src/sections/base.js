@@ -51,6 +51,7 @@ export class Section {
     this.items = [];              // its trees, which neighbouring sections' bakes also trace
     this.piles = [];              // things standing in the snow, which it drifts around (see driftAround)
     this.emit = null;             // its bulbs, as light sources for the bakes
+    this.voices = [];             // things in it that make a sound: { kind, p } in its own coordinates (see sound.js)
     this.lmS0 = this.s0 - Math.floor(this.s0 / 4096) * 4096;   // s0 as the ground shader sees it
     this.gi = makeGIState();
     this.mats = this.kit.sectionMaterials(this.gi);
@@ -323,11 +324,11 @@ export class Section {
   // but are too thin to cast shadows in it.
   scatterFlora(items, seed = this.track.seed) {
     const T = this.track, F = this.kit.flora, sets = new Map(), c = new THREE.Color();
-    const put = (geo, s, lat, size, sy, rot, shade, sink) => {
+    const put = (geo, s, lat, size, sy, rot, shade, sink, flex) => {
       T.worldAt(s, lat, w);
       const m = new THREE.Matrix4().compose(new THREE.Vector3(w.x - this.ox, w.y - sink, w.z - this.oz), q.setFromAxisAngle(UP, rot), sc.set(size, sy, size));
       if (!sets.has(geo)) sets.set(geo, []);
-      sets.get(geo).push([m, shade]);
+      sets.get(geo).push([m, shade, flex]);
     };
     // is there room for something of radius rad here, clear of the spruces' lower branches?
     const free = (s, lat, rad, tuck) => !items.some((it) => !it.dead && Math.hypot(it.s - s, it.lat - lat) < it.H * it.wf * 0.33 * tuck + rad);
@@ -342,26 +343,26 @@ export class Section {
           if (h(k * 9 + 2) > thick * st.density) continue;
           const size = Math.min(0.7 + 1.3 * h(k * 9 + 3) ** 1.6, (a - st.trailHalf) * 0.85);
           if (size < 0.35 || !free(s, side * a, 0.2 * size, 0.8)) continue;
-          put(F.shrub[Math.floor(h(k * 9 + 4) * 4) % 4], s, side * a, size, size * (0.75 + 0.35 * h(k * 9 + 5)), h(k * 9 + 6) * TAU, 1.0 + 0.35 * h(k * 9 + 7), 0.04);
+          put(F.shrub[Math.floor(h(k * 9 + 4) * 4) % 4], s, side * a, size, size * (0.75 + 0.35 * h(k * 9 + 5)), h(k * 9 + 6) * TAU, 1.0 + 0.35 * h(k * 9 + 7), 0.04, 2.2);
           this.piles.push({ kind: 'shrub', s, lat: side * a, size });
         }
         const s = (i + h(40)) * 2, st = T.styleAt(s), clear = Math.max(st.trailHalf + 1.7, st.clearHalf);
         if (h(41) < 0.07 * st.density) {
           const size = 0.5 + 1.1 * h(42) ** 2, a = clear - 0.8 + size * 0.5 + h(43) * 7;
           if (free(s, side * a, size * 0.4, 0.7)) {
-            put(F.boulder[Math.floor(h(44) * 3) % 3], s, side * a, size, size * (0.8 + 0.3 * h(45)), h(46) * TAU, 1, size * 0.12);
+            put(F.boulder[Math.floor(h(44) * 3) % 3], s, side * a, size, size * (0.8 + 0.3 * h(45)), h(46) * TAU, 1, size * 0.12, 0);
             this.piles.push({ kind: 'boulder', s, lat: side * a, size });
           }
         }
         if (h(50) < 0.30 * st.density * smoothstep(0.0, 0.35, fbm2(s / 30, side * 5, 2, seed + 83) + 0.12)) {
           const a = clear + 0.6 + h(51) ** 1.4 * 22, H = 7 + 7 * h(52);
-          if (free(s, side * a, 0.3, 0.55)) put(F.birch[Math.floor(h(53) * 4) % 4], s, side * a, H, H, h(54) * TAU, 0.9 + 0.2 * h(55), 0.15) || this.piles.push({ kind: 'post', s, lat: side * a, size: 1 });
+          if (free(s, side * a, 0.3, 0.55)) put(F.birch[Math.floor(h(53) * 4) % 4], s, side * a, H, H, h(54) * TAU, 0.9 + 0.2 * h(55), 0.15, 1.5) || this.piles.push({ kind: 'post', s, lat: side * a, size: 1 });
         }
       }
     }
     for (const [geo, list] of sets) {
       const mesh = new THREE.InstancedMesh(geo, this.mats.flora, list.length);
-      list.forEach(([m, shade], i) => { mesh.setMatrixAt(i, m); mesh.setColorAt(i, c.setRGB(shade, 0, 0)); });
+      list.forEach(([m, shade, flex], i) => { mesh.setMatrixAt(i, m); mesh.setColorAt(i, c.setRGB(shade, flex, -1)); });   // see treeShader in kit.js
       mesh.computeBoundingSphere();
       this.group.add(mesh);
     }

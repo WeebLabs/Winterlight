@@ -54,7 +54,7 @@ export class ForestSection extends Section {
         const A = near[i], B = near[i + 1];
         const d = A.pos.distanceTo(B.pos);
         if (d < 2.5 || d > 9.5 || r() > (chain ? 0.65 : 0.22) * T.styleAt(A.s).decor) { chain = false; continue; }
-        decor.span(decor.anchor(A, B.pos, 1.9 + r() * 1.1), decor.anchor(B, A.pos, 1.9 + r() * 1.1), 0.08 + r() * 0.06);
+        decor.span(decor.anchor(A, B.pos, 1.9 + r() * 1.1), A, decor.anchor(B, A.pos, 1.9 + r() * 1.1), B, 0.08 + r() * 0.06);
         chain = true;
       }
     }
@@ -78,7 +78,7 @@ export class ForestSection extends Section {
       const A = decor.anchor(L, R.pos, 3.5 + r() * 0.7), B = decor.anchor(R, L.pos, 3.5 + r() * 0.7);
       const sag = 0.05 + r() * 0.04, low = Math.min(A.y, B.y) - sag * A.distanceTo(B);
       if (low - T.groundH((L.s + R.s) / 2, 0) < 2.6) continue;
-      decor.span(A, B, sag);
+      decor.span(A, L, B, R, sag);
     }
 
     /* ---- garlands ---- */

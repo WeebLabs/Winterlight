@@ -15,7 +15,7 @@ import { COLORS, MOON_DIR } from './config.js';
     density   foliage as a participating medium: extinction per metre, voxelised from every
               tree in the section and its neighbours, 0.5 m voxels, following the terrain up to
               DEN_H above it
-    emitters  the bulbs (a stratified subset when there are many), as point lights
+    emitters  the bulbs (a subset with the same power when there are many), as point lights
 
   What is baked:
     lightmap  the ground, laid out in (along, across) the trail with fine texels near it:
@@ -42,10 +42,10 @@ const PASSES = 3;
 // keeps the GPU busy without any one draw running long. Bulbs are sampled in BULB_SLICES of them.
 const SLICE_SPP = 2, LM_SLICES = 16, VOL_SLICES = 12, BULB_SLICES = 4;
 const SLICE_FRAGS = 90000;   // pixels per draw at speed 1
-const MAX_EMIT = 256;
-const BULB_I = 0.26;                      // intensity of one bulb, as seen by the bake
-export const SKY_L = COLORS.hemiSky.clone().multiplyScalar(0.42);   // sky radiance
-export const MOON_E = COLORS.moon.clone().multiplyScalar(1.25);         // moon irradiance
+const MAX_EMIT = 256, STRONG = 2.5;   // most light sources in a bake, and the power that earns a bulb its own place
+const BULB_I = 0.34;                      // intensity of one bulb, as seen by the bake
+export const SKY_L = COLORS.hemiSky.clone().multiplyScalar(0.29);   // sky radiance
+export const MOON_E = COLORS.moon.clone().multiplyScalar(1.35);         // moon irradiance
 
 const VERT = /* glsl */ `
 in vec3 position;
@@ -716,7 +716,9 @@ export class GIBaker {
     du.tGrid.value = job.grid;
     du.uCell.value = CELL;
 
-    /* emitters: every bulb nearby, or a stratified subset carrying the same total power */
+    /* Emitters: every bulb nearby, or when there are too many, a subset carrying the same total
+       power. The strong lights, such as lanterns, are always in it with their own power. The rest
+       are picked at even steps of running power, so each one picked stands for its neighbours. */
     const bulbs = [];
     for (const s of [job.prev, sec, job.next]) {
       if (!s || !s.emit) continue;
@@ -724,16 +726,22 @@ export class GIBaker {
       for (let i = 0; i < e.n; i++) {
         const x = e.pos[i * 3] + dx, y = e.pos[i * 3 + 1], z = e.pos[i * 3 + 2] + dz;
         if (x < x0 - 15 || x > x0 + bw + 15 || z < z0 - 15 || z > z0 + bd + 15) continue;
-        bulbs.push(x, y, z, e.power[i]);
+        bulbs.push([x, y, z, e.power[i]]);
       }
     }
-    const nb = bulbs.length / 4, stride = Math.max(1, nb / MAX_EMIT);
-    const ne = Math.min(nb, MAX_EMIT);
-    const ed = new Float32Array(Math.max(ne, 1) * 4);
-    for (let i = 0; i < ne; i++) {
-      const j = Math.floor(i * stride) * 4;
-      ed.set([bulbs[j], bulbs[j + 1], bulbs[j + 2], bulbs[j + 3] * stride], i * 4);
+    let list = bulbs;
+    if (bulbs.length > MAX_EMIT) {
+      list = bulbs.filter((b) => b[3] >= STRONG).slice(0, MAX_EMIT / 2);
+      const weak = bulbs.filter((b) => b[3] < STRONG), n = MAX_EMIT - list.length;
+      const step = weak.reduce((a, b) => a + b[3], 0) / n;
+      let run = 0, next = step / 2;
+      for (const b of weak) {
+        run += b[3];
+        while (next < run && list.length < MAX_EMIT) { list.push([b[0], b[1], b[2], step]); next += step; }
+      }
     }
+    const ne = list.length, ed = new Float32Array(Math.max(ne, 1) * 4);
+    list.forEach((b, i) => ed.set(b, i * 4));
     job.emit = new THREE.DataTexture(ed, Math.max(ne, 1), 1, THREE.RGBAFormat, THREE.FloatType);
     job.emit.needsUpdate = true;
     job.nEmit = ne;

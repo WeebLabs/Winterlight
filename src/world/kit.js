@@ -4,6 +4,7 @@ import { rng } from '../util.js';
 import { makeFlora, makeTwigTexture } from './flora.js';
 import { COLORS, FOG_DENSITY, MOON_DIR } from '../config.js';
 import { LAT_MAX, LAT_POW, VOL_H } from '../gi.js';
+import { WIND_GLSL, TIE_GLSL } from './wind.js';
 
 /*
   Assets shared by every section: tree variants, materials and the uniforms they read.
@@ -98,17 +99,19 @@ function giVertex(sh) {
   - filler sprays (only in the full detail) are drawn in toward the trunk with distance, so
     they are hidden by the time the tree switches to the middle level, which has none;
   - far away, whole trees dissolve into the fog before they are left out, rather than vanish;
-  - a tree changing level of detail dissolves from one level's copy into the other's.
+  - a tree changing level of detail dissolves from one level's copy into the other's;
+  - the wind sways it all (wind.js), by the same rule at every level, so the levels stay in step.
   The fine detail fades out as it shrinks toward a pixel, so distant trees stay calm.
 */
 const v3 = (c) => `vec3(${c.r.toFixed(5)}, ${c.g.toFixed(5)}, ${c.b.toFixed(5)})`;
 function treeShader(sh, lit) {
   giVertex(sh);
   sh.vertexShader = sh.vertexShader
-    .replace('#include <common>', '#include <common>\nvarying vec3 vTP;\nattribute vec2 aTUv, aFol;\nvarying vec2 vTUv, vFol;\nvarying float vFade;\nvarying vec2 vLod;')
+    .replace('#include <common>', '#include <common>\nvarying vec3 vTP;\nattribute vec2 aTUv, aFol;\nvarying vec2 vTUv, vFol;\nvarying float vFade;\nvarying vec2 vLod;\n' + WIND_GLSL)
     .replace('#include <color_vertex>', `#include <color_vertex>
   // the instance colour is not a colour here: red is the tree's shade, green and blue its change
-  // of level (see cullTrees in sections/base.js)
+  // of level (see cullTrees in sections/base.js). Undergrowth has no levels: its blue is -1, and
+  // its green how supple it is.
   #ifdef USE_INSTANCING_COLOR
     vColor = color * instanceColor.r;
     vLod = instanceColor.gb;
@@ -130,6 +133,15 @@ function treeShader(sh, lit) {
     transformed.xz *= 1.0 - 0.75 * smoothstep(${FILL_FADE[0].toFixed(1)}, ${FILL_FADE[1].toFixed(1)}, tDist);
   }
   vFade = 1.0 - smoothstep(${FAR_FADE[0].toFixed(1)}, ${FAR_FADE[1].toFixed(1)}, tDist);
+  #ifdef USE_INSTANCING_COLOR
+    float wFlex = instanceColor.b < -0.5 ? instanceColor.g : 1.0;
+    if (wFlex > 0.0 && tDist < 100.0) {
+      mat3 wI = mat3(instanceMatrix);
+      vec3 wO = treeSway(wI * transformed, (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz, instanceMatrix[3].xz, length(wI[1]), wFlex);
+      wO *= 1.0 - smoothstep(80.0, 100.0, tDist);
+      transformed += vec3(dot(wI[0], wO) / dot(wI[0], wI[0]), dot(wI[1], wO) / dot(wI[1], wI[1]), dot(wI[2], wO) / dot(wI[2], wI[2]));
+    }
+  #endif
   #ifdef USE_INSTANCING
     vTP = position * vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
   #else
@@ -206,11 +218,20 @@ ${GI_FRAG_DECL}`)
 }
 
 // onBeforeCompile hooks for the section materials (called with the material as `this`)
-function treeOBC(sh) { Object.assign(sh.uniforms, this.userData.gi.uniforms); sh.uniforms.tNeedle = this.userData.tex ?? this.userData.U.tNeedle; sh.uniforms.uLodNow = this.userData.U.uLodNow; treeShader(sh, false); }
-function treeLitOBC(sh) { Object.assign(sh.uniforms, this.userData.gi.uniforms); sh.uniforms.tNeedle = this.userData.U.tNeedle; sh.uniforms.uLodNow = this.userData.U.uLodNow; treeShader(sh, true); }
+function windUniforms(sh, U) { sh.uniforms.uWind = U.uWind; sh.uniforms.uWindT = U.uWindT; }
+function treeOBC(sh) { Object.assign(sh.uniforms, this.userData.gi.uniforms); sh.uniforms.tNeedle = this.userData.tex ?? this.userData.U.tNeedle; sh.uniforms.uLodNow = this.userData.U.uLodNow; windUniforms(sh, this.userData.U); treeShader(sh, false); }
+function treeLitOBC(sh) { Object.assign(sh.uniforms, this.userData.gi.uniforms); sh.uniforms.tNeedle = this.userData.U.tNeedle; sh.uniforms.uLodNow = this.userData.U.uLodNow; windUniforms(sh, this.userData.U); treeShader(sh, true); }
 function ornOBC(sh) {
   Object.assign(sh.uniforms, this.userData.gi.uniforms);
+  windUniforms(sh, this.userData.U);
   giVertex(sh);
+  // it hangs on a tree: aHang is the tree's foot and height
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nattribute vec4 aHang;\n' + WIND_GLSL)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+  #ifdef USE_INSTANCING
+    transformed += treeSway(instanceMatrix[3].xyz - aHang.xyz, (modelMatrix * vec4(aHang.xyz, 1.0)).xyz, aHang.xz, aHang.w, 1.0) / length(instanceMatrix[0].xyz);
+  #endif`);
   sh.fragmentShader = sh.fragmentShader
     .replace('#include <common>', `#include <common>\n${NOISE_GLSL}\n${GI_FRAG_DECL}`)
     .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>' + GI_PROBE_LIGHT)
@@ -516,6 +537,7 @@ export function makeKit() {
     uSpkLight: { value: MOON_DIR.clone() },
     tNeedle: { value: makeNeedleTexture() },
     ...randomTextures(),
+    uWind: { value: new THREE.Vector4() }, uWindT: { value: 0 },   // set by Wind.update (wind.js)
     uLodNow: { value: 0 },         // wall clock (s) for trees changing level of detail
   };
 
@@ -557,14 +579,16 @@ export function makeKit() {
   /* ---- bulbs: round sprites that never shrink below a pixel or two, dimming instead, so
      distant bulbs neither vanish nor sparkle as they cross pixel boundaries ---- */
   const bulbMat = new THREE.ShaderMaterial({
-    uniforms: { uTime: U.uTime, uPxScale: U.uPxScale, uMinPx: U.uMinPx, uFogDensity: U.uFogDensity },
+    uniforms: { uTime: U.uTime, uPxScale: U.uPxScale, uMinPx: U.uMinPx, uFogDensity: U.uFogDensity, uWind: U.uWind, uWindT: U.uWindT },
     vertexShader: /* glsl */ `
       uniform float uTime, uPxScale, uMinPx, uFogDensity;
       attribute vec3 aColor;
       attribute float aSize, aPhase;
       varying vec3 vColor;
+      ${WIND_GLSL}
+      ${TIE_GLSL}
       void main() {
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vec4 mv = modelViewMatrix * vec4(position + tieSway(position), 1.0);
         float depth = max(-mv.z, 0.05);
         float px = aSize * uPxScale / depth;
         float sz = max(px, uMinPx);
@@ -639,6 +663,12 @@ export function makeKit() {
   const ornGeo = new THREE.SphereGeometry(1, 18, 12);
   ornGeo.userData.shared = true;
   const wireMat = new THREE.LineBasicMaterial({ color: 0x07090c });
+  wireMat.onBeforeCompile = (sh) => {
+    windUniforms(sh, U);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\n' + WIND_GLSL + TIE_GLSL)
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  transformed += tieSway(position);');
+  };
 
   const shape = new THREE.Shape();
   for (let i = 0; i < 10; i++) {

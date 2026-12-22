@@ -18,7 +18,10 @@ Then open `http://localhost:8766`.
 | Click a tree | A branch lets go of its snow |
 | Click the open sky | A shooting star |
 | Double-click, or `F` | Toggles full screen |
-| `Space` | Pauses the walk |
+| `Space` | Pauses the walk, and its sound |
+| Any click or key | Starts the sound (browsers do not allow it sooner) |
+| `S` | Turns the sound on or off |
+| Up and down arrows | Change the volume |
 
 | Page option | Effect |
 | --- | --- |
@@ -29,6 +32,8 @@ Then open `http://localhost:8766`.
 | `?notitle` | Skips the title |
 | `?freeze` | Holds still, for screenshots |
 | `?look=yaw,pitch` | Turns the view by that many degrees, for screenshots |
+| `?sound` | Starts the sound without waiting for a click, where the browser allows it |
+| `?nosound` | No sound at all |
 | `?diag` | Logs start-up timings and long frames to the console and `window.__diag` |
 
 ## How the trail is put together
@@ -62,9 +67,31 @@ Five times a second, each section sorts its trees between the levels by distance
 - **Frosted shrubs.** Fans of curved cards cut out by a twig texture, thickest along the edge of the trail.
 - **Birches.** Pale, leaning stems with dark flecks, whose limbs end in the same frosted twigs. They grow in loose groups.
 - **Boulders.** Each has a pillow of snow on top.
-- **Lanterns.** Posts beside the trail, up to two per section. Each lantern is a light source in the bake.
+- **Lanterns.** Posts beside the trail, up to two per section. Each lantern is a light source in the bake, and hangs free of its post so the wind can swing it.
 
 These use the spruce shader, so they take the same baked light. Apart from the lantern flames, they are not in the bake's scene model, so they cast no baked shadows.
+
+## Wind
+
+There is one wind (`src/world/wind.js`), and everything reads it: the trees, the undergrowth, the lights, the falling snow and the sound. Gusts are three waves that travel through the forest at 6.5 m/s, so you can watch one arrive from upwind, pass over and move on. It blows harder where the trail lies open, and there are quiet minutes and blowy ones.
+
+- **Trees.** The stem leans with the gust and rocks at its own pace, small trees faster than large ones. The boughs ride up and down, each part of the crown in its own time, and the twigs shiver. The rule depends only on where a point is on its tree, so every level of detail moves alike and the snow stays on the branches.
+- **Lights and ornaments.** Each bulb, bauble and wire carries what it hangs from, and is moved by the same rule as the tree. A string between two trees follows both ends, and its sagging part swings about the line between them.
+- **Lanterns.** Each is a damped pendulum, stepped every frame.
+- **Shed snow.** Branches let go of their snow sooner in a gust.
+
+The field exists twice, in GLSL and in JavaScript, and the two must match: the shader moves a tree and the script moves the star on top. All of it is made of phases wrapped to one turn, so nothing jumps when the scene origin moves, however long the walk lasts. The baked light stays as it is in still air, because nothing moves far. With reduced motion turned on in the system settings, the wind drops to 40%.
+
+## Sound
+
+All the sound is synthesised, so there are no sound files. `src/voices.js` makes each sound as samples, in a worker (`src/synth.js`) so the walk does not stutter, and `src/sound.js` plays them.
+
+- **Wind.** Filtered pink noise: a low body, the sough of the needles, whose pitch rises with the gust, and a thin hiss at its height. Each ear listens to the gusts 13 m out on its own side, so a gust crosses from one side to the other as the trees bend.
+- **Footsteps.** Hundreds of tiny clicks and a creak of packing snow, in time with the distance walked. They are deeper and duller where a drift covers the trail.
+- **Things in the scene.** Snow sliding from a branch, baubles touching when a gust stirs a decorated tree, and lantern hooks squeaking after a wide swing. Each is placed where it happens, and is fainter and duller with distance.
+- **An owl,** far off, every few minutes, between gusts.
+
+`GAIN` in `src/sound.js` sets the balance. The volume and whether the sound is on are remembered between visits. Sound stops while the page is hidden.
 
 ## Ground snow
 
@@ -95,6 +122,10 @@ There are no real-time lights. Each section is lit by `src/gi.js`, which path tr
 - **Probe grid.** A 1 m grid that follows the terrain, for trees and ornaments. It stores mean radiance plus its directional (first-order spherical harmonic) term, and moon visibility.
 - **Bounces.** The bake runs three passes, and each pass feeds the previous pass's results back in where a ray lands on snow or in branches. The final image therefore carries three bounces off the snow and the foliage.
 
+At most 256 light sources go into one bake. Where there are more bulbs than that, the strong ones, such as lanterns, always keep their place, and the rest are thinned out evenly without losing any power. Single lights and strings cast more light than their looks suggest (`cast` in `src/world/decor.js`), so that they leave a pool on the snow.
+
+The balance between dark, moonlight and gold is set in a few places: `BULB_I`, `SKY_L` and `MOON_E` in `src/gi.js` for the sources, the colours and the fog in `src/config.js`, and `GRADE` there for the finished picture. The spread from dark to light was matched to the reference pictures, in which most of the frame is dark, moonlit snow sits in the middle, and only the lights and the snow close to them are bright.
+
 The moon is stored as visibility, not light, so materials can apply it with their own per-pixel normals and footprints and snow clumps still catch it. Sections are built 340 m ahead and stay hidden until their bake is finished, and fog hides everything beyond about 180 m.
 
 Each pass is traced in slices of 2 rays per texel across the whole target, added together, rather than all rays for a few rows at a time. Each draw then has many short-lived pixels, which keeps the GPU busy without any one draw running long. While idle, the baker learns the display's usual frame interval, and while baking it takes only as much work as keeps frames close to it. It caps its pace at about 5 s per section, and lifts the cap only if an unbaked section gets within 200 m.
@@ -110,15 +141,17 @@ The two versions were timed in turn, twice each. While the laptop is busy or thr
 
 The drifts and the new trail have only been timed while the GPU was busy with other work. Run in turn with the version before them at 1656 × 1626, they made a frame up to about 20% slower, and typically about 10%. The later rebuild of the trees draws around a million more triangles a frame, but its GPU time, also measured on a busy machine, was within the noise. The table needs repeating on an idle machine.
 
-- **Walking.** Over 40 s at 1600 × 900 and twice the usual speed, with sections baking along the way, no frame in 2,400 took longer than 20 ms.
+- **Wind.** Swaying everything adds about 0.1 ms to a frame of about 6 ms at 1656 × 1626, timed in turn with the version before it.
+- **Walking.** Over 40 s at 1600 × 900 and twice the usual speed, with sections baking along the way, no frame in 2,400 took longer than 20 ms. This still holds with the wind and the sound on.
 - **High refresh rates.** At 3024 × 1964 a frame takes longer than the 8.3 ms that 120 Hz allows, so expect 60 Hz there. The walk has not been timed on a 120 Hz display since these changes.
 
 ## Mist, bloom and sky
 
 - **Mist** (`src/post.js`). At a quarter of the resolution, each view ray is marched through the air, picking up the light the baker stored in the probe grids. The halo round a lit tree and the shafts of moonlight between trunks are therefore the path-traced light itself. `MIST` in `src/config.js` sets how thick it is. The scene's own fog still does the dimming with distance.
+- **Grade** (`src/post.js`). Contrast is raised about a fixed middle brightness, by brightness alone so colours keep their hue, before the tone curve.
 - **Bloom** (`src/post.js`). A chain of half-size copies, blurred on the way down and up. It replaces Three's `UnrealBloomPass`, whose glows came out square.
 - **Sky** (`src/world/sky.js`). Fine stars, a faint Milky Way, drifting cloud lit by the moon, the moon, and snowy mountains above a dark treeline. A shooting star crosses now and then.
-- **Falling snow** (`src/world/snowfall.js`). Most flakes are ragged clumps of crystals and a few are single six-armed crystals, drawn once at start-up (`src/world/flakes.js`). They turn over as they fall, with the big clumps dropping fastest, and ride a wind that gusts, stronger where the trail lies open. Each is drawn out slightly along its path, and those right by the lens are out of focus. A small dense box of flakes surrounds the camera, inside a large sparse one. Every flake reads the baked light where it is, so it turns gold near a lit tree. Now and then a branch sheds its snow.
+- **Falling snow** (`src/world/snowfall.js`). Most flakes are ragged clumps of crystals and a few are single six-armed crystals, drawn once at start-up (`src/world/flakes.js`). They turn over as they fall, with the big clumps dropping fastest, and ride the same wind as the trees. Each is drawn out slightly along its path, and those right by the lens are out of focus. A small dense box of flakes surrounds the camera, inside a large sparse one. Every flake reads the baked light where it is, so it turns gold near a lit tree. Now and then a branch sheds its snow.
 
 ## Files
 
@@ -129,10 +162,13 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 | `src/track.js` | Centreline, section plan, style blending, ground height, rebasing |
 | `src/gi.js` | The GPU path tracer and bake queue |
 | `src/post.js` | Lit mist, bloom, tone mapping, vignette and grain |
+| `src/sound.js` | What the walker hears: the wind, footsteps and the sounds of the scene |
+| `src/voices.js`, `src/synth.js` | The synthesised sounds, and the worker that makes them |
 | `src/sections/` | Section types: the base class, forest and the village placeholder |
 | `src/world/trees.js` | The procedural snow-laden spruce and its needle textures |
 | `src/world/flora.js` | Shrubs, birches, boulders, lantern posts and the twig texture |
 | `src/world/decor.js` | Bulbs, lanterns, string lights, garlands, decorated trees, ornaments and stars |
+| `src/world/wind.js` | The wind, for the shaders and for the script |
 | `src/world/kit.js` | Shared materials and shaders (trees, ground snow and trail, bulbs, haze) |
 | `src/world/sky.js` | Stars, the Milky Way, cloud, the moon, shooting stars and mountains |
 | `src/world/flakes.js` | The snowflake drawings |
