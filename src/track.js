@@ -25,8 +25,10 @@ import { BRIDGE } from './world/props.js';
 
 const DS = 0.5;          // centreline sample spacing (m)
 export const BLEND = 30; // half-width of the style blend at a seam (m)
-const AHEAD = 340;       // build this far ahead: a section is baked once the next one exists,
-                         // so everything within ~240 m is lit (fog hides all beyond ~180 m)
+const AHEAD = 340;       // build this far ahead
+const LIT = 240;         // and always one more than the last section that begins within this: a section
+                         // is baked once the next one exists, and a village is long enough to reach past
+                         // AHEAD on its own (fog hides all beyond ~180 m; see inViewBaked in main.js)
 const BEHIND = 30;       // drop sections once they are this far behind
 const BUILD_MS = 2;       // time spent each frame on the section being built (ms)
 const REBASE = 1000;     // move the scene origin after this many metres
@@ -335,7 +337,7 @@ export class Track {
   }
   needsBuild(camS) {
     const last = this.live[this.live.length - 1];
-    return !last || last.s1 < camS + AHEAD;
+    return !last || last.s1 < camS + AHEAD || last.s0 < camS + LIT;
   }
   // build everything needed at once (at startup)
   fill(camS) {
