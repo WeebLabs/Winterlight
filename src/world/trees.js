@@ -6,69 +6,93 @@ import { COLORS } from '../config.js';
 /*
   A procedural snow-laden spruce, built once per variant in unit height (scaled per instance).
 
-  The crown is a stack of whorls. Each whorl is a ring of separate drooping branches, and each
-  branch is:
-  - a spray of needles: a card cut out by a needle texture, so its edges are fine and ragged;
-  - a couple of lumpy clumps of snow lying along its top, stopping short of the tip so the
-    needles show;
-  - in the high detail, a smaller spray tucked between it and the next branch.
+  The crown is a stack of loose whorls of drooping boughs. A bough is a limb that arches out and
+  down, with sprigs growing forward from both sides of it and a few hanging below. Up close
+  (BOUGH and Bough below) every sprig is its own small curved card, turned a little differently
+  from its neighbours, so a bough has depth and no straight edges, and snow lies along the limb
+  and out along its sprigs like fingers. Farther off, a bough is one card that carries a drawing
+  of the same limb with the same sprigs in the same places.
   A dark core inside the crown stops the sky showing through near the trunk, while the gaps
-  between branches toward the outside stay open, which gives the silhouette its texture.
+  between boughs toward the outside stay open, which gives the silhouette its texture.
 
-  The whorl shape is analytic. The same functions that place the branches also give points on
-  the crown, so bulbs, garlands and ornaments sit on the branches.
+  The whorl shape is analytic. The same functions that place the boughs also give points on
+  the crown, so bulbs, garlands and ornaments sit on them.
 
   Vertex attributes beyond position, normal and colour:
   - aTUv: texture coordinates on a needle card;
-  - aFol: x is how much snow dusts a card; y is the kind of surface: 0 for a needle card, 0.25
-    for a filler spray, 1 for plain (bark, core), and 2 to 3 for snow, where y − 2 is how near
+  - aFol: x is how much snow dusts a card, or how near the rim a point of the core is; y is the
+    kind of surface: 0 for a needle card, 0.25 for a filler (small sprays between and under the
+    boughs), 0.75 for the core, 1 for plain (bark), and 2 to 3 for snow, where y − 2 is how near
     the crest it is.
 */
 
 const JN = 24;   // rim jitter samples around each whorl
 /*
-  Levels of detail. Every level has the same branches in the same places, so a tree keeps its
-  outline when it changes level, and the lower levels only draw each part with fewer vertices.
-  Even so, a level change would show as a small jump in the tree's detail, so a tree dissolves
-  from one level to the next over LOD_XF seconds (see cullTrees in sections/base.js). The small
-  filler sprays of the full level draw in out of sight as the tree nears the middle level,
-  which has none (see FILL_FADE).
-  - along, across: vertices along and across a needle card;
+  Levels of detail. Every level has the same boughs in the same places, so a tree keeps its
+  outline when it changes level. Even so, a level change would show as a small jump in the
+  tree's detail, so a tree dissolves from one level to the next over LOD_XF seconds (see
+  cullTrees in sections/base.js). The fillers draw in out of sight as the tree nears the middle
+  level, which has none (see FILL_FADE).
+  - sprigs: segments along each separate sprig, or 0 to draw each bough as one card;
+  - limb: draw the wood of the boughs;
+  - along, across: vertices along and across a bough's card;
   - joint: where the middle joint of a two-segment card goes, along it;
-  - merge: one clump of snow per branch, covering the same stretch as the separate clumps;
+  - merge: one clump of snow per bough, covering the same stretch as the separate clumps;
   - pAlong, pAcross: vertices along and around a clump of snow;
+  - fAlong, fAcross: the same for the fingers of snow on the sprigs;
+  - wide: how much wider the clumps are where there are no fingers;
   - endW: how wide a clump stays at its ends, so that clumps drawn with fewer vertices cover
     about the same area (two-thirds of their bounding box at every level);
   - core: sides of the dark core cone.
 */
-const LODS = {
-  hi: { along: 5, across: 3, fill: true, merge: false, pAlong: 4, pAcross: 4, endW: 0, core: 12 },
-  mid: { along: 3, across: 3, fill: false, merge: false, pAlong: 3, pAcross: 3, endW: 0.15, core: 8 },
-  lo: { along: 2, joint: 0.7, across: 3, fill: false, merge: false, pAlong: 2, pAcross: 3, endW: 0.34, core: 6 },
-  far: { along: 2, joint: 0.7, across: 2, fill: false, merge: true, pAlong: 2, pAcross: 3, endW: 0.34, core: 6 },
-};
+const LODS = [
+  { sprigs: 2, limb: true, merge: false, pAlong: 7, pAcross: 5, fAlong: 4, fAcross: 4, wide: 1, endW: 0, core: 14 },
+  { sprigs: 1, limb: false, merge: false, pAlong: 4, pAcross: 4, fAlong: 2, fAcross: 3, wide: 1, endW: 0.1, core: 10 },
+  { sprigs: 0, along: 4, across: 3, merge: false, pAlong: 3, pAcross: 3, wide: 1.35, endW: 0.15, core: 8 },
+  { sprigs: 0, along: 2, joint: 0.7, across: 3, merge: false, pAlong: 2, pAcross: 3, wide: 1.35, endW: 0.34, core: 6 },
+  { sprigs: 0, along: 2, joint: 0.7, across: 2, merge: true, pAlong: 2, pAcross: 3, wide: 1.35, endW: 0.34, core: 6 },
+];
 export const LOD_XF = 0.6;   // seconds a tree takes to dissolve from one level to the next
-const CLUMPS = 2;   // clumps of snow per branch
-// distances (m from the crown centre) over which the filler sprays draw in, ending where the
-// middle level takes over (LOD_NEAR in sections/base.js)
-export const FILL_FADE = [17, 26];
+const CLUMPS = 2;   // clumps of snow along each limb
+// distances (m from the crown centre) over which the fillers draw in, ending where the middle
+// level takes over (LOD_NEAR in sections/base.js)
+export const FILL_FADE = [18, 28];
 // distances over which whole trees dissolve away, before they are left out (LOD_FAR)
 export const FAR_FADE = [112, 130];
+
+/*
+  The plan of a bough, shared by the separate sprigs and the drawing. u runs along the limb from
+  0 at the trunk to 1 at the tip, and v across it, from -1 to 1 at the bough's edges. Each sprig
+  leaves the limb at (u0, v0) and ends at (u1, v1).
+*/
+const BOUGH = (() => {
+  const r = rng(311), list = [];
+  const env = (u) => (u < 0.5 ? 0.55 + 0.45 * Math.sin(Math.PI * u) : Math.max(0.1, Math.cos((u - 0.5) * Math.PI) ** 0.75 || 0.1));
+  for (let k = 0; k < 16; k++) {
+    const side = k % 2 ? 1 : -1, u0 = 0.07 + k * 0.055 + (r() - 0.5) * 0.02;
+    const e = env(Math.min(1, u0 + 0.13)) * (0.78 + 0.3 * r());
+    list.push({ u0, v0: 0, u1: Math.min(0.99, u0 + 0.09 + 0.2 * e), v1: side * Math.min(0.97, e) });
+  }
+  list.push({ u0: 0.62, v0: 0, u1: 1, v1: 0.02, axis: true }, { u0: 0.28, v0: 0, u1: 0.72, v1: -0.03, axis: true });
+  return list;
+})();
 
 let nextId = 0;
 
 /* ---- the needle texture ----
-   One spruce spray, drawn once: a main twig along u, side twigs reaching toward both edges of
-   v, and needles along all of them, with lumps of snow caught on the twigs.
+   Drawn once: the top holds a whole bough, for distant trees, and the bottom two sprigs, for
+   near ones. Both have needles along every twig and lumps of snow caught on them.
    R is the needle shade, G is snow, A is coverage. */
-export const NEEDLE_TEX = { w: 512, h: 256 };
+const TEX = { w: 1024, h: 768 };
+const boughUV = (u, v) => [(8 + u * 1008) / TEX.w, (256 + v * 246) / TEX.h];
+const sprigUV = (k, u, v) => [(k * 512 + 6 + u * 500) / TEX.w, (640 + v * 120) / TEX.h];
 export function makeNeedleTexture() {
-  const W = NEEDLE_TEX.w, H = NEEDLE_TEX.h, N = W * H;
+  const W = TEX.w, H = TEX.h, N = W * H;
   const R = new Float32Array(N), G = new Float32Array(N), A = new Float32Array(N);
-  const r = rng(7741);
+  let r = rng(7741), clip = [0, 0, W, H];
   const stamp = (x, y, rad, shade, snow) => {
-    const x0 = Math.max(0, Math.floor(x - rad - 1)), x1 = Math.min(W - 1, Math.ceil(x + rad + 1));
-    const y0 = Math.max(0, Math.floor(y - rad - 1)), y1 = Math.min(H - 1, Math.ceil(y + rad + 1));
+    const x0 = Math.max(clip[0], Math.floor(x - rad - 1)), x1 = Math.min(clip[2] - 1, Math.ceil(x + rad + 1));
+    const y0 = Math.max(clip[1], Math.floor(y - rad - 1)), y1 = Math.min(clip[3] - 1, Math.ceil(y + rad + 1));
     for (let py = y0; py <= y1; py++) {
       for (let px = x0; px <= x1; px++) {
         const a = clamp(rad + 0.5 - Math.hypot(px + 0.5 - x, py + 0.5 - y), 0, 1);
@@ -79,69 +103,99 @@ export function makeNeedleTexture() {
     }
   };
   const line = (x0, y0, x1, y1, w0, w1, shade, snow = 0) => {
-    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 0.6));
+    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 0.7));
     for (let i = 0; i <= n; i++) {
       const t = i / n;
       stamp(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, (w0 + (w1 - w0) * t) / 2, shade, snow);
     }
   };
   // needles along a twig from (x0,y0) to (x1,y1), slanting forward, on both sides
-  const needles = (x0, y0, x1, y1, len, step) => {
+  const needles = (x0, y0, x1, y1, len, step, w = 1.4) => {
     const L = Math.hypot(x1 - x0, y1 - y0), ux = (x1 - x0) / L, uy = (y1 - y0) / L;
-    for (let d = 0; d < L; d += step * (0.8 + 0.4 * r())) {
+    for (let d = 0; d < L; d += step * (0.7 + 0.6 * r())) {
       const px = x0 + ux * d, py = y0 + uy * d;
-      const k = 0.55 + 0.45 * Math.min(1, (L - d) / (L * 0.3) + 0.2);   // shorter at the very tip
+      const k = 0.6 + 0.4 * Math.min(1, (L - d) / (L * 0.3) + 0.2);   // shorter at the very tip
       for (const side of [-1, 1]) {
-        const a = (0.85 + 0.35 * r()) * side, l = len * k * (0.75 + 0.5 * r());
+        const a = (0.6 + 0.6 * r()) * side, l = len * k * (0.7 + 0.6 * r());
         const c = Math.cos(a), s = Math.sin(a);
-        const nx = ux * c - uy * s, ny = ux * s + uy * c;
-        line(px, py, px + nx * l, py + ny * l, 1.5, 0.9, 0.35 + 0.65 * r());
+        line(px, py, px + (ux * c - uy * s) * l, py + (ux * s + uy * c) * l, w, w * 0.6, 0.3 + 0.7 * r());
       }
     }
   };
-  // the spray's outline: full width along most of it, rounding to a point at the tip
-  const reach = (u) => {
-    const t = u / W;
-    const tip = t > 0.6 ? Math.sqrt(Math.max(0, 1 - ((t - 0.6) / 0.4) ** 2)) : 1;
-    return (0.55 + 0.45 * Math.min(1, t / 0.25)) * tip;
+  // Snow lying along a twig: one soft ridge that swells and narrows, and breaks off now and then.
+  const ridge = (x0, y0, x1, y1, t0, t1, rad) => {
+    const L = Math.hypot(x1 - x0, y1 - y0) || 1, ph = r() * 9, ux = (x1 - x0) / L, uy = (y1 - y0) / L;
+    let q = rad, gap = 0;
+    for (let d = t0 * L; d < t1 * L; d += 0.8) {
+      const e = Math.min(1, (d - t0 * L) / (rad * 2) + 0.35, (t1 * L - d) / (rad * 3) + 0.2);
+      if (gap > 0) { gap -= 0.8; continue; }
+      if (r() < 0.02) gap = rad * (0.5 + 1.5 * r());
+      q += (rad * (0.55 + 0.75 * r()) - q) * 0.25;
+      const o = Math.sin(d / rad * 0.7 + ph) * rad * 0.35 + (r() - 0.5) * rad * 0.5;
+      stamp(x0 + ux * d - uy * o, y0 + uy * d + ux * o, q * e, 0.82 + 0.18 * r(), 1);
+      // crumbs caught on the needles beside it
+      if (r() < 0.45) {
+        const c = (r() - 0.5) * rad * 6;
+        stamp(x0 + ux * d - uy * c, y0 + uy * d + ux * c, 0.4 + rad * 0.3 * r(), 0.8 + 0.2 * r(), 1);
+      }
+    }
   };
-  const twigs = [];
-  const cy = H / 2;
-  // side twigs, alternating, each with a few short twiglets
-  let side = 1;
-  for (let u = 14; u < W - 30; u += 17 + r() * 9) {
-    side = -side;
-    const e = reach(u + 40);
-    if (e < 0.08) continue;
-    const ang = (0.62 + r() * 0.25);
-    const len = Math.min((H / 2 - 8) * e * (0.85 + 0.2 * r()) / Math.sin(ang), (W - 6 - u) / Math.cos(ang));
-    const x1 = u + Math.cos(ang) * len, y1 = cy + side * Math.sin(ang) * len;
-    // bend forward toward the tip
-    const xm = u + Math.cos(ang) * len * 0.5 - len * 0.04, ym = cy + side * Math.sin(ang) * len * 0.55;
-    twigs.push([u, cy, xm, ym, 2.4, 1.6], [xm, ym, x1, y1, 1.6, 0.8]);
-    for (let k = 0; k < 3; k++) {
-      const f = 0.3 + 0.22 * k + r() * 0.08;
-      const bx = u + (x1 - u) * f, by = cy + (y1 - cy) * f;
-      const tl = len * (0.22 + 0.12 * r()) * (1 - f * 0.4);
-      const ta = ang + side * 0 + (k % 2 ? 0.55 : -0.55) * side;
-      twigs.push([bx, by, bx + Math.cos(ta) * tl, by + side * Math.sin(Math.abs(ta)) * tl * (k % 2 ? 1 : 0.35), 1.2, 0.7]);
+  // A spray from (x0,y0) to (x1,y1): a twig that bows a little, with side twigs that grow
+  // forward from it, longest a third of the way along. reach is their length, in pixels.
+  const spray = (x0, y0, x1, y1, reach, gap, nl, step, w, bow, snow) => {
+    const L = Math.hypot(x1 - x0, y1 - y0), ux = (x1 - x0) / L, uy = (y1 - y0) / L;
+    const at = (t) => { const b = 4 * t * (1 - t) * bow * L; return [x0 + ux * L * t - uy * b, y0 + uy * L * t + ux * b]; };
+    const twigs = [];
+    let side = 1;
+    for (let d = gap * 0.6; d < L * 0.94; d += gap * (0.6 + 0.8 * r())) {
+      side = -side;
+      const t = d / L, [bx, by] = at(t);
+      const e = (t < 0.35 ? 0.6 + 0.4 * t / 0.35 : Math.sqrt(Math.max(0.03, 1 - ((t - 0.35) / 0.66) ** 2))) * (0.7 + 0.45 * r());
+      const ang = (0.6 + 0.35 * r()) * side, c = Math.cos(ang), s = Math.sin(ang), l = reach * e;
+      const dx = ux * c - uy * s, dy = ux * s + uy * c;
+      // it bends forward along the main twig
+      const mx = bx + dx * l * 0.55, my = by + dy * l * 0.55;
+      const ex = mx + (dx * 0.8 + ux * 0.35) * l * 0.45, ey = my + (dy * 0.8 + uy * 0.35) * l * 0.45;
+      twigs.push([bx, by, mx, my], [mx, my, ex, ey]);
+      if (l > nl * 3.5) {
+        for (const f of [0.35, 0.65]) {
+          const a2 = ang + side * (f < 0.5 ? -0.7 : 0.55), l2 = l * (0.3 + 0.12 * r());
+          const qx = bx + (ex - bx) * f, qy = by + (ey - by) * f;
+          twigs.push([qx, qy, qx + (ux * Math.cos(a2) - uy * Math.sin(a2)) * l2, qy + (ux * Math.sin(a2) + uy * Math.cos(a2)) * l2]);
+        }
+      }
+    }
+    for (const q of twigs) needles(...q, nl, step, w);
+    for (const q of twigs) line(...q, w * 1.3, w * 0.7, 0.25);
+    const M = 8;
+    for (let i = 0; i < M; i++) {
+      const a = at(i / M), b = at((i + 1) / M);
+      needles(...a, ...b, nl * 1.15, step, w);
+      line(...a, ...b, w * 2.6 * (1 - 0.6 * i / M), w * 2.6 * (1 - 0.6 * (i + 1) / M), 0.22);
+    }
+    for (const q of twigs) if (r() < 0.8 * snow) ridge(...q, 0, 0.5 + 0.5 * r(), nl * 0.13);
+    for (let i = 0; i < M * 0.8; i++) if (r() < 0.85 * snow) ridge(...at(i / M), ...at((i + 1) / M), 0, 1, nl * 0.24);
+  };
+  // the whole bough
+  const px = (u, v) => { const [a, b] = boughUV(u, v); return [a * W, b * H]; };
+  clip = [2, 2, W - 2, 510];
+  for (const pass of [true, false]) {
+    for (const b of BOUGH) {
+      if (!!b.axis !== pass) continue;
+      const a = px(b.u0, b.v0), e = px(b.u1, b.v1), L = Math.hypot(e[0] - a[0], e[1] - a[1]);
+      spray(...a, ...e, L * 0.27, 13, 8, 2.1, 1.25, b.v1 * 0.05, 1);
+      ridge(...a, ...e, 0.05, 0.75, 10);
     }
   }
-  for (const [x0, y0, x1, y1] of twigs) needles(x0, y0, x1, y1, 9, 2.1);
-  for (const [x0, y0, x1, y1, w0, w1] of twigs) line(x0, y0, x1, y1, w0, w1, 0.3);
-  // the main twig, with longer needles
-  needles(4, cy, W - 8, cy + 2, 12, 2.0);
-  line(4, cy, W - 8, cy + 2, 4.5, 1.6, 0.25);
-  // snow caught on the twigs, mostly toward the inside, in lumps
-  for (const [x0, y0, x1, y1] of twigs) {
-    const n = r() < 0.7 ? 1 + Math.floor(r() * 2) : 0;
-    for (let k = 0; k < n; k++) {
-      const t = 0.05 + r() * 0.6;
-      const x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t, rad = 2 + r() * 4;
-      for (let j = 0; j < 4; j++) stamp(x + (r() - 0.5) * rad * 1.6, y + (r() - 0.5) * rad, rad * (0.35 + 0.35 * r()), 1, 1);
-    }
+  line(...px(0, 0), ...px(0.9, 0), 8, 2.5, 0.12);
+  ridge(...px(0.06, 0), ...px(0.85, 0), 0, 1, 14);
+  // two sprigs
+  for (let k = 0; k < 2; k++) {
+    r = rng(7741 + k * 97);
+    clip = [k * 512 + 2, 514, k * 512 + 510, H - 2];
+    const x0 = sprigUV(k, 0, 0)[0] * W, x1 = sprigUV(k, 0.985, 0)[0] * W;
+    spray(x0, 640, x1, 640 + (k ? 6 : -5), 128, 19, 14, 2.3, 1.7, k ? -0.03 : 0.035, 0.75);
   }
-  for (let u = 20; u < W * 0.8; u += 12 + r() * 16) stamp(u, cy + (r() - 0.5) * 8, 3 + r() * 4, 1, 1);
 
   const data = new Uint8Array(N * 4);
   for (let i = 0; i < N; i++) {
@@ -208,7 +262,7 @@ export class FirVariant {
       for (let j = 0; j < JN; j++) J[j] = (r() - 0.5) * o.ragged;
       const t = {
         ha, R,
-        droop: R * (0.5 + r() * 0.22),
+        droop: R * (0.42 + r() * 0.2),
         cap: 0.006 + R * 0.04,
         thick: 0.012 + R * 0.075,
         K: Math.max(4, Math.round(o.lobes + (r() - 0.5) * 3 - u * 2)),
@@ -221,10 +275,7 @@ export class FirVariant {
       this.tiers.push(t);
     }
     this.layout(seed);
-    this.geoHi = this.build(LODS.hi);
-    this.geoMid = this.build(LODS.mid);
-    this.geoLo = this.build(LODS.lo);
-    this.geoFar = this.build(LODS.far);
+    this.geos = LODS.map((L) => this.build(L));   // from the fullest to the lightest
   }
 
   // multiplier on a whorl's reach around its rim: broad lobes plus ragged jitter
@@ -267,13 +318,15 @@ export class FirVariant {
     return this.surface(bt, th, brf, true, out);
   }
 
-  // The branches of every whorl, drawn once so that every level of detail uses the same ones.
+  // The boughs of every whorl, decided once so that every level of detail uses the same ones.
   layout(seed) {
     const r = rng(seed ^ 0x9e3779b9);
     this.branches = this.tiers.map((t) => {
       const nb = t.nb, spacing = TAU / nb;
       // card half-width at the tip, as a fraction of R: neighbours overlap at the outside
-      const w = (spacing / 2) * 1.25;
+      const w = Math.min(0.6, (spacing / 2) * 1.3);
+      const gap = 0.9 / this.tiers.length;   // height between whorls
+      const ns = Math.min(16, Math.round(5 + t.R * 38));   // side sprigs per bough
       const list = [];
       for (let b = 0; b < nb; b++) {
         const th = t.ph + (b + (r() - 0.5) * 0.45) * spacing;
@@ -283,7 +336,10 @@ export class FirVariant {
           dr: this.droopAt(t, th) * (0.9 + 0.2 * r()),
           tip: 1.0 + r() * 0.1,
           shade: 0.8 + 0.45 * r(),
-          roll: (r() - 0.5) * 0.35,
+          roll: (r() - 0.5) * 0.5,
+          sweep: (r() - 0.5) * 0.3,                       // it curves to one side
+          dy: (r() - 0.5) * gap * this.o.loose,           // whorls are loose, not tidy rings
+          sprigs: [],
           dust: 0.35 + 0.65 * t.snow * (0.55 + 0.45 * r()),
           clumps: [],
         };
@@ -297,18 +353,38 @@ export class FirVariant {
             br.clumps.push({
               a0: Math.max(0.02, mid - half), a1: mid + half,
               hgt: depth * (0.65 + 0.6 * r()) * (c === CLUMPS - 1 ? 0.75 : 1),
-              wid: w * (0.62 + 0.3 * r()),
+              wid: w * (0.42 + 0.2 * r()),
               ph: r() * TAU,
             });
           }
         }
-        // a smaller spray between this branch and the next, a little lower, with little snow
+        const sprig = (b, k, o) => ({
+          ...b, tex: r() < 0.5 ? 0 : 1, flip: r() < 0.5 ? -1 : 1,
+          roll: (r() - 0.5) * 0.8, sag: 0.03 + 0.14 * r(), wide: 0.25 * k, shade: 0.75 + 0.5 * r(), snow: 0, ...o,
+        });
+        // the sprigs: all of BOUGH's on a big bough, and fewer, wider ones on a small one
+        for (let i = 0; i < ns; i++) {
+          const b = BOUGH[Math.floor(((i + 0.5) / ns) * 16)];
+          const q = sprig(b, Math.min(1.5, Math.sqrt(16 / ns)), {});
+          if (b.u0 < 0.9 && r() < 0.45 + 0.6 * t.snow) q.snow = this.snowDepth(t) * (0.45 + 0.45 * r());
+          br.sprigs.push(q);
+        }
+        br.sprigs.push(sprig(BOUGH[16], 1, { roll: (r() - 0.5) * 0.5 }));
+        if (ns > 7) br.sprigs.push(sprig(BOUGH[17], 1, { roll: (r() - 0.5) * 0.5 }));
+        // sprays hanging under the limb, and a smaller bough between this one and the next, a
+        // little lower: the fillers
+        for (let i = 0; i < Math.round(ns / 4); i++) {
+          const u = 0.3 + 0.6 * r();
+          br.sprigs.push(sprig({ u0: u, v0: (r() - 0.5) * 0.5, u1: u + 0.1, v1: (r() - 0.5) * 0.9 }, 1.2, { hang: 0.45 + 0.3 * r(), roll: (r() - 0.5) * 3, fill: true }));
+        }
         br.fill = {
-          th: th + spacing * (0.42 + 0.16 * r()),
-          reach: br.reach * (0.7 + 0.15 * r()),
-          roll: (r() - 0.5) * 0.5,
-          dust: 0.15 + t.snow * 0.4 * r(),
+          th: th + spacing * (0.42 + 0.16 * r()), reach: br.reach * (0.68 + 0.2 * r()), dr: br.dr, tip: 0.95, w: w * 0.8,
+          roll: (r() - 0.5) * 0.7, sweep: (r() - 0.5) * 0.4, dy: br.dy - t.droop * 0.14, dust: 0.15 + t.snow * 0.4 * r(), shade: br.shade * 0.6,
+          sprigs: [], clumps: [],
         };
+        const nf = Math.max(3, Math.round(ns * 0.45));
+        for (let i = 0; i < nf; i++) br.fill.sprigs.push(sprig(BOUGH[Math.floor(((i + 0.5) / nf) * 16)], Math.min(1.7, Math.sqrt(16 / nf)), { fill: true }));
+        br.fill.sprigs.push(sprig(BOUGH[16], 1.2, { fill: true }));
         list.push(br);
       }
       return list;
@@ -321,60 +397,107 @@ export class FirVariant {
     const side = new THREE.Vector3(), rad = new THREE.Vector3(), lift = new THREE.Vector3();
     const col = new THREE.Color();
 
-    // A needle card along a branch at angle th, from rf0 to rf1, with half-width w at rf = 1.
-    // kind is 0 for a branch and 0.25 for a filler spray (which the shader thins with distance).
-    const card = (t, th, reach, dr, rf0, rf1, w, drop, roll, dust, shade, kind) => {
-      const cs = Math.cos(th), sn = Math.sin(th);
-      rad.set(cs, 0, sn);
-      side.set(-sn * Math.cos(roll), Math.sin(roll), cs * Math.cos(roll));
-      lift.copy(UP).addScaledVector(side, -Math.sin(roll)).normalize();
-      col.copy(COLORS.needle).multiplyScalar(shade);
-      const start = cards.count, S = L.along, A = L.across;
+    const A = new THREE.Vector3(), B = new THREE.Vector3(), dir = new THREE.Vector3(), nn = new THREE.Vector3(), across = new THREE.Vector3();
+
+    // the frame of a bough, for the functions below
+    const aim = (br) => {
+      rad.set(Math.cos(br.th), 0, Math.sin(br.th));
+      side.set(-rad.z, 0, rad.x);
+      lift.copy(UP).addScaledVector(side, -Math.sin(br.roll)).normalize();
+    };
+    const halfW = (t, br, rf) => Math.max(0.003, br.w * t.R * (0.42 + 0.58 * Math.min(rf, 1)));
+    // the point (u, v) of a bough: it arches along u, and sags and tilts across v
+    const at = (t, br, u, v, out) => {
+      const rf = 0.04 + (br.tip - 0.04) * u, hw = halfW(t, br, rf);
+      out.copy(rad).multiplyScalar(t.R * br.reach * rf).addScaledVector(side, v * hw + br.sweep * rf * rf * t.R);
+      out.y = this.branchY(t, br.dr, rf) + br.dy - v * v * hw * 0.42 + v * hw * Math.sin(br.roll);
+      return out;
+    };
+    // it is darker toward the trunk, where the boughs above shade it
+    const depth = (u) => 0.5 + 0.6 * Math.min(1, u * 1.25);
+
+    // a whole bough as one card
+    const card = (t, br) => {
+      const start = cards.count, S = L.along, C = L.across;
       for (let i = 0; i <= S; i++) {
         // with two segments, the joint goes where it best follows the droop and the tip's upturn
-        const f = S === 2 && L.joint ? [0, L.joint, 1][i] : i / S, rf = rf0 + (rf1 - rf0) * f;
-        const rr = t.R * reach * rf;
-        P.set(cs * rr, this.branchY(t, dr, rf) - drop, sn * rr);
-        const hw = Math.max(0.003, w * t.R * (0.22 + 0.78 * Math.min(rf, 1)));
-        for (let k = 0; k < A; k++) {
-          const x = (k / (A - 1)) * 2 - 1;
-          // the card sags to the sides; a two-vertex card sits at its average height
-          const sag = A > 2 ? -Math.abs(x) * hw * 0.42 + (x === 0 ? 0.002 : 0) : -hw * 0.28;
-          v.copy(P).addScaledVector(side, x * hw).addScaledVector(lift, sag);
+        const u = S === 2 && L.joint ? [0, L.joint, 1][i] : i / S;
+        col.copy(COLORS.needle).multiplyScalar(br.shade * depth(u));
+        for (let k = 0; k < C; k++) {
+          const x = (k / (C - 1)) * 2 - 1;
+          at(t, br, u, x, v);
+          if (C === 2) v.y += 0.18 * halfW(t, br, u);   // flat across, at its average height
           n.copy(lift).addScaledVector(rad, 0.55).addScaledVector(side, x * 0.35).normalize();
-          cards.vert(v, n, col, f, k / (A - 1), dust, kind);
+          cards.vert(v, n, col, ...boughUV(u, x), br.dust, 0);
         }
       }
-      cards.grid(start, S + 1, A);
+      cards.grid(start, S + 1, C);
     };
 
-    // A clump of snow lying along the top of a branch, narrower than the spray so its needles
-    // show at the sides and the tip. Normals are those of the ellipsoid the clump approximates,
-    // so it shades as a soft rounded shape however few vertices draw it.
-    const clump = (t, th, reach, dr, c) => {
-      const cs = Math.cos(th), sn = Math.sin(th);
-      side.set(-sn, 0, cs);
-      rad.set(cs, 0, sn);
-      const S = L.pAlong, C = L.pAcross;
-      const len = t.R * reach * (c.a1 - c.a0) * 0.5;
-      const start = snow.count;
+    // One sprig as a card of its own, bowed and drooping toward its end. Its normals lean out
+    // to the sides, so it shades as something round rather than as a flat sheet.
+    const sprig = (t, br, q) => {
+      at(t, br, q.u0, q.v0, A);
+      at(t, br, q.u1, q.v1, B);
+      const reachOut = A.distanceTo(B);
+      if (q.hang) B.y = A.y - q.hang * halfW(t, br, q.u0);
+      B.y -= reachOut * q.sag;
+      dir.subVectors(B, A);
+      const len = dir.length(), hw = len * q.wide;
+      dir.divideScalar(len);
+      across.crossVectors(dir, UP);
+      if (across.lengthSq() < 1e-3) across.copy(side);
+      across.normalize();
+      nn.crossVectors(across, dir).normalize();
+      const cr = Math.cos(q.roll), sr = Math.sin(q.roll);
+      P.copy(across).multiplyScalar(cr).addScaledVector(nn, sr);
+      nn.multiplyScalar(cr).addScaledVector(across, -sr);
+      across.copy(P);
+      if (nn.y < 0) nn.negate();
+      const start = cards.count, S = L.sprigs;
       for (let i = 0; i <= S; i++) {
-        const f = i / S, rf = c.a0 + (c.a1 - c.a0) * f;
-        const ang = Math.PI * (f - 0.5), pr = Math.cos(ang);
-        const rr = t.R * reach * rf;
-        P.set(cs * rr, this.branchY(t, dr, rf), sn * rr);
-        const hw = Math.max(0.003, c.wid * t.R * (0.22 + 0.78 * Math.min(rf, 1)));
-        const lump = 0.85 + 0.3 * (0.5 + 0.5 * Math.sin(f * 5.3 + c.ph));
-        const rw = L.endW + (1 - L.endW) * Math.sqrt(pr);
+        const f = i / S, bow = 4 * f * (1 - f) * len * 0.09;
+        col.copy(COLORS.needle).multiplyScalar(br.shade * q.shade * depth(q.u0 + (q.u1 - q.u0) * f) * (q.hang ? 0.55 : 1));
+        for (let k = -1; k <= 1; k += 2) {
+          v.copy(A).addScaledVector(dir, len * (f * 1.06 - 0.03)).addScaledVector(across, k * hw);
+          v.y += bow;
+          n.copy(nn).multiplyScalar(0.7).addScaledVector(UP, 0.55).addScaledVector(rad, 0.4).addScaledVector(across, k * 0.45).normalize();
+          cards.vert(v, n, col, ...sprigUV(q.tex, f, k * q.flip), br.dust * (q.hang ? 0.35 : 1), q.fill ? 0.25 : 0);
+        }
+      }
+      cards.grid(start, S + 1, 2);
+      // the finger of snow along it
+      if (q.snow > 0 && L.fAlong) {
+        const h = Math.min(q.snow, len * 0.17), w = len * 0.15;
+        across.crossVectors(dir, UP).normalize();
+        lump(L.fAlong, L.fAcross, w, h, len * 0.39, q.roll * 7, L.endW, (f, out) => {
+          const g = -0.04 + 0.82 * f;
+          out.copy(A).addScaledVector(dir, len * g);
+          out.y += 4 * Math.max(0, g) * (1 - g) * len * 0.09 + h * 0.3;
+          return 1.15 - 0.5 * f;
+        }, across, dir);
+      }
+    };
+
+    // A lump of snow. place(f, P) gives its centre line and a factor on its width there. Normals
+    // are those of the ellipsoid it approximates, so it shades as a soft rounded shape however
+    // few vertices draw it.
+    const lump = (S, C, hw, hgt, half, ph, endW, place, sd, fw) => {
+      // none on the tips of the lowest boughs, which are buried in the snow on the ground
+      if ((place(0, P), P.y) < 0.04 || (place(1, P), P.y) < 0.07) return;
+      const start = snow.count, sx3 = sd.clone(), fw3 = fw.clone();
+      for (let i = 0; i <= S; i++) {
+        const f = 0.5 - 0.5 * Math.cos(Math.PI * i / S);   // closer together at the ends, to round them
+        const ang = Math.PI * (f - 0.5), pr = Math.max(0, Math.cos(ang));
+        const wf = place(f, P) * (0.88 + 0.24 * Math.sin(f * 8.1 + ph * 1.7));
+        const swell = 0.85 + 0.3 * (0.5 + 0.5 * Math.sin(f * 5.3 + ph));
+        const rw = (endW + (1 - endW) * Math.pow(pr, 0.36)) * wf;
         for (let k = 0; k < C; k++) {
-          const phi = (k / (C - 1) - 0.5) * Math.PI;
-          const sx = Math.sin(phi), cy = Math.cos(phi);
-          const h = c.hgt * Math.sqrt(pr) * lump;
-          v.copy(P).addScaledVector(side, sx * hw * rw);
-          v.y += cy * h - Math.abs(sx) * hw * 0.42 - 0.003;
-          n.copy(side).multiplyScalar(sx / Math.max(hw, 1e-4))
-            .addScaledVector(UP, cy / Math.max(c.hgt, 1e-4))
-            .addScaledVector(rad, Math.sin(ang) / Math.max(len, 1e-4)).normalize();
+          const phi = (k / (C - 1) - 0.5) * Math.PI, sx = Math.sin(phi), cy = Math.cos(phi);
+          v.copy(P).addScaledVector(sx3, sx * hw * rw);
+          v.y += cy * hgt * Math.sqrt(pr) * swell - sx * sx * hw * 0.3 - 0.002;
+          n.copy(sx3).multiplyScalar(sx / Math.max(hw, 1e-4)).addScaledVector(UP, cy / Math.max(hgt, 1e-4))
+            .addScaledVector(fw3, Math.sin(ang) / Math.max(half, 1e-4)).normalize();
           n.y = Math.max(n.y, -0.2);
           snow.vert(v, n.normalize(), COLORS.snow, 0, 0, 0, 2 + cy * pr);
         }
@@ -382,24 +505,55 @@ export class FirVariant {
       snow.grid(start, S + 1, C);
     };
 
+    // a clump of snow lying along the limb, from a0 to a1
+    const clump = (t, br, c) => {
+      const half = t.R * br.reach * (c.a1 - c.a0) * 0.5;
+      lump(L.pAlong, L.pAcross, c.wid * t.R * L.wide, c.hgt, half, c.ph, L.endW, (f, out) => {
+        const u = c.a0 + (c.a1 - c.a0) * f;
+        at(t, br, u, 0, out);
+        out.y += c.hgt * 0.3;
+        return 0.42 + 0.58 * Math.min(u, 1);
+      }, side, rad);
+    };
+
+    // the wood of a limb: a thin three-sided taper under the needles
+    const limb = (t, br) => {
+      const start = plain.count, S = 4;
+      for (let i = 0; i <= S; i++) {
+        at(t, br, (i / S) * 0.92, 0, P);
+        const rr = 0.0015 + t.R * 0.016 * (1 - 0.8 * i / S);
+        for (let k = 0; k <= 3; k++) {
+          const a = (k / 3) * TAU + 0.5;
+          n.copy(side).multiplyScalar(Math.cos(a)).addScaledVector(UP, Math.sin(a));
+          v.copy(P).addScaledVector(n, rr);
+          v.y -= rr;
+          plain.vert(v, n, COLORS.bark, 0, 0, 0, 1);
+        }
+      }
+      plain.grid(start, S + 1, 4);
+    };
+
     this.tiers.forEach((t, ti) => {
       for (const br of this.branches[ti]) {
-        card(t, br.th, br.reach, br.dr, 0.04, br.tip, br.w, 0, br.roll, br.dust, br.shade, 0);
+        aim(br);
+        if (L.sprigs) for (const q of br.sprigs) sprig(t, br, q);
+        else card(t, br);
+        if (L.limb) limb(t, br);
         if (L.merge && br.clumps.length) {
           const c0 = br.clumps[0], c1 = br.clumps[br.clumps.length - 1];
-          clump(t, br.th, br.reach, br.dr, {
+          clump(t, br, {
             a0: c0.a0, a1: c1.a1, ph: c0.ph,
             hgt: Math.max(c0.hgt, c1.hgt) * 0.9, wid: Math.max(c0.wid, c1.wid),
           });
         } else {
-          for (const c of br.clumps) clump(t, br.th, br.reach, br.dr, c);
+          for (const c of br.clumps) clump(t, br, c);
         }
-        if (L.fill) {
-          const f = br.fill;
-          card(t, f.th, f.reach, br.dr, 0.2, 0.95, br.w * 0.75, t.droop * 0.12, f.roll, f.dust, br.shade * 0.85, 0.25);
+        if (L.sprigs) {
+          aim(br.fill);
+          for (const q of br.fill.sprigs) sprig(t, br.fill, q);
         }
       }
-      // the dark core of the whorl: a drooping cone well inside the branch tips
+      // the dark core of the whorl: a drooping cone well inside the tips, with a ragged rim
       const C = L.core, start = plain.count;
       for (let k = 0; k <= 1; k++) {
         for (let j = 0; j < C; j++) {
@@ -409,7 +563,7 @@ export class FirVariant {
             this.surface(t, th, 0.62, false, v);
             v.y -= t.thick * 0.6;
           }
-          plain.vert(v, UP, COLORS.under, 0, 0, 0, 1);
+          plain.vert(v, UP, COLORS.under, 0, 0, k, 0.75);
         }
       }
       for (let j = 0; j < C; j++) {
@@ -427,13 +581,13 @@ export class FirVariant {
         for (let j = 0; j < 2; j++) {
           const x = j * 2 - 1;
           v.set(cs * x * hw, 0.90 + 0.095 * f, sn * x * hw);
-          cards.vert(v, n.set(cs * x * 0.5, 0.7, sn * x * 0.5).normalize(), col, f, j, 0.9, 0);
+          cards.vert(v, n.set(cs * x * 0.5, 0.7, sn * x * 0.5).normalize(), col, ...sprigUV(0, f, x), 0.9, 0);
         }
       }
       cards.grid(start, 3, 2);
     }
 
-    const parts = [cards.geometry(false), snow.geometry(false), plain.geometry(true)];
+    const parts = [cards.geometry(false), snow.geometry(false), plain.geometry(false)];
     // trunk and leader
     const trunk = new THREE.CylinderGeometry(0.004, 0.022, 0.92, 7, 1, true).translate(0, 0.46, 0);
     const spire = new THREE.ConeGeometry(0.004, 0.07, 6, 1, true).translate(0, 0.945, 0);
@@ -460,18 +614,18 @@ export function makeTreeVariants() {
     const r = rng(1000 + i);
     forest.push(new FirVariant(5000 + i * 77, {
       tiers: 15 + Math.floor(r() * 6), width: 0.85 + r() * 0.3, lobes: 6 + r() * 3, lobeAmp: 0.12,
-      ragged: 0.24, snow: 0.6 + r() * 0.5, base: 0.07 + r() * 0.06, branchy: 1,
+      ragged: 0.24, snow: 0.6 + r() * 0.5, base: 0.07 + r() * 0.06, branchy: 1, loose: 0.8,
     }));
   }
   for (let i = 0; i < 2; i++) {
     sapling.push(new FirVariant(7000 + i * 31, {
-      tiers: 7 + i * 2, width: 1.2, lobes: 5, lobeAmp: 0.16, ragged: 0.25, snow: 1.0, base: 0.05, branchy: 1.3,
+      tiers: 7 + i * 2, width: 1.2, lobes: 5, lobeAmp: 0.16, ragged: 0.25, snow: 1.0, base: 0.05, branchy: 1.3, loose: 0.5,
     }));
   }
   // fuller, more even trees for the decorated ones, with less snow so the needles show
   for (let i = 0; i < 2; i++) {
     showy.push(new FirVariant(9000 + i * 53, {
-      tiers: 17 + i * 2, width: 1.05, lobes: 8, lobeAmp: 0.07, ragged: 0.12, snow: 0.5, base: 0.07, branchy: 1.25,
+      tiers: 17 + i * 2, width: 1.05, lobes: 8, lobeAmp: 0.07, ragged: 0.12, snow: 0.5, base: 0.07, branchy: 1.25, loose: 0.35,
     }));
   }
   return { forest, sapling, showy };

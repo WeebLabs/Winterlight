@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { makeTreeVariants, makeNeedleTexture, NEEDLE_TEX, FILL_FADE, FAR_FADE, LOD_XF } from './trees.js';
+import { makeTreeVariants, makeNeedleTexture, FILL_FADE, FAR_FADE, LOD_XF } from './trees.js';
 import { rng } from '../util.js';
 import { makeFlora, makeTwigTexture } from './flora.js';
 import { COLORS, FOG_DENSITY, MOON_DIR } from '../config.js';
@@ -92,8 +92,8 @@ function giVertex(sh) {
   - needle cards are cut out by the needle texture, with alpha to coverage so their edges stay
     fine under multisampling; their coverage is raised as the texture shrinks into its smaller
     mipmaps, so distant trees do not thin out;
-  - snow pillows let dark needles show through in clumps toward their edges, and get a bump from
-    the same noise so the clumps catch the moonlight;
+  - lumps of snow have a slightly uneven rim, and a bump from the same noise so they catch the
+    moonlight; their insides, seen from below, are left out;
   - plain parts (bark, the dark core) keep their vertex colour;
   - filler sprays (only in the full detail) are drawn in toward the trunk with distance, so
     they are hidden by the time the tree switches to the middle level, which has none;
@@ -159,7 +159,7 @@ ${GI_FRAG_DECL}`)
     }
   }
   vec4 tTx = texture2D(tNeedle, vTUv);
-  vec2 tDx = dFdx(vTUv * vec2(${NEEDLE_TEX.w}.0, ${NEEDLE_TEX.h}.0)), tDy = dFdy(vTUv * vec2(${NEEDLE_TEX.w}.0, ${NEEDLE_TEX.h}.0));
+  vec2 tSz = vec2(textureSize(tNeedle, 0)), tDx = dFdx(vTUv) * tSz, tDy = dFdy(vTUv) * tSz;
   float tLod = max(0.0, 0.5 * log2(max(dot(tDx, tDx), dot(tDy, tDy))));
   float tFw = length(fwidth(vTP));
   float tH = 0.0;
@@ -169,19 +169,23 @@ ${GI_FRAG_DECL}`)
     vec3 nc = diffuseColor.rgb * mix(0.45, 1.4, tTx.r);
     // frost: whole sprays are rimed in patches, on top of the lumps drawn in the texture
     float tP = smoothstep(0.34, 0.72, tnNoise(vTP * 2.3) * 0.6 + tnNoise(vTP * 9.0) * 0.4);
-    float tFr = clamp(tTx.g + (0.16 + 0.5 * tP) * smoothstep(0.25, 0.95, tTx.r), 0.0, 1.0);
+    float tFr = clamp(tTx.g + (0.22 + 0.5 * tP) * smoothstep(0.25, 0.95, tTx.r), 0.0, 1.0);
     diffuseColor.rgb = mix(nc, ${v3(COLORS.snow)}, clamp(tFr * vFol.x, 0.0, 1.0));
+  } else if (vFol.y < 0.9) {
+    // the dark core: it breaks up toward its rim, or it would show as a slab between the boughs
+    diffuseColor.a = 1.0 - smoothstep(0.62, 0.78, vFol.x + (tnNoise(vTP * 6.0) * 0.6 + tnNoise(vTP * 17.0) * 0.4 - 0.5) * 0.9);
   } else if (vFol.y > 1.5) {
     // snow
     float crest = clamp(vFol.y - 2.0, 0.0, 1.0);
     float tC = tnNoise(vTP * 3.2) * 0.65 + tnNoise(vTP * 7.5) * 0.35;
     float tFine = mix(tnNoise(vTP * 26.0), 0.5, smoothstep(0.012, 0.04, tFw));
-    float tClump = smoothstep(0.30, 0.74, tC + (crest - 0.38) * 1.25 + (tFine - 0.5) * 0.55);
-    vec3 nCol = ${v3(COLORS.needle)} * (0.8 + 1.4 * tFine);
-    diffuseColor.rgb = mix(nCol, diffuseColor.rgb, tClump);
-    // the clump's rim is cut away raggedly, or its dark underside would show as a solid slab
-    diffuseColor.a = smoothstep(0.10, 0.34, crest + (tC - 0.5) * 0.7 + (tFine - 0.5) * 0.25);
-    tH = (tC * 0.075 + tFine * 0.02) * (1.0 - smoothstep(0.02, 0.08, tFw));
+    float tClump = smoothstep(0.30, 0.74, tC + (crest - 0.34) * 1.5 + (tFine - 0.5) * 0.4);
+    diffuseColor.rgb *= 0.72 + 0.28 * tClump;   // a little grey toward the edge, where it thins
+    // its rim is a little uneven, and its inside, seen from below, is left out, or it would show
+    // as a solid slab
+    diffuseColor.a = smoothstep(0.02, 0.20, crest + (tC - 0.5) * 0.35 + (tFine - 0.5) * 0.18);
+    if (dot(vNormal, vViewPosition) < 0.0) discard;
+    tH = (tC * 0.045 + tFine * 0.012) * (1.0 - smoothstep(0.02, 0.08, tFw));
   } else if (vFol.y > 1.15) {
     // birch bark: dark flecks lying across the stem
     float tM = tnNoise(vTP * vec3(7.0, 34.0, 7.0)) * 0.7 + tnNoise(vTP * vec3(3.0, 4.0, 3.0)) * 0.3;

@@ -196,7 +196,7 @@ function warmupGroup() {
     return im;
   };
   const tv = kit.trees.forest[0], mats = kit.sectionMaterials(makeGIState());
-  g.add(inst(tv.geoHi, mats.tree), inst(tv.geoLo, mats.tree), inst(kit.trees.showy[0].geoHi, mats.treeLit), inst(kit.ornGeo, mats.orn), inst(kit.flora.shrub[0], mats.flora));
+  g.add(inst(tv.geos[0], mats.tree), inst(tv.geos[3], mats.tree), inst(kit.trees.showy[0].geos[0], mats.treeLit), inst(kit.ornGeo, mats.orn), inst(kit.flora.shrub[0], mats.flora));
   g.add(new THREE.Mesh(kit.flora.lantern.glass, kit.glassMat));
   const empty = new THREE.BufferGeometry();
   const ground = new THREE.Mesh(empty, mats.ground);

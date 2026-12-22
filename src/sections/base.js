@@ -23,7 +23,8 @@ const UP = new THREE.Vector3(0, 1, 0);
 const q = new THREE.Quaternion(), sc = new THREE.Vector3(), w = {};
 const cc = new THREE.Color(), cp = new THREE.Vector3(), pv = new THREE.Matrix4();
 const frustum = new THREE.Frustum(), sph = new THREE.Sphere();
-const LOD_NEAR = 28;    // trees nearer than this (m) get the full geometry (see FILL_FADE in trees.js)
+const LOD_FULL = 14;    // trees nearer than this (m) get the full geometry
+const LOD_NEAR = 30;    // and nearer than this, the next, still with separate sprigs (see FILL_FADE in trees.js)
 const LOD_MID = 60;     // and nearer than this, the middle one
 const LOD_LO = 100;     // and nearer than this, the light one; beyond it, the lightest
 const LOD_FAR = FAR_FADE[1] + 2;   // beyond this they have dissolved into the fog (see FAR_FADE)
@@ -31,7 +32,7 @@ const LOD_EVERY = 0.2;  // seconds between re-sorts
 const LOD_HYST = 1;     // a tree must be this far (m) past a boundary to change back
 // how deep the snow is hollowed around the trunk of a tree H metres tall (m)
 const wellDepth = (H) => Math.min(0.34, 0.03 + 0.04 * H);
-const lodAt = (d) => (d < LOD_NEAR ? 0 : d < LOD_MID ? 1 : d < LOD_LO ? 2 : 3);
+const lodAt = (d) => (d < LOD_FULL ? 0 : d < LOD_NEAR ? 1 : d < LOD_MID ? 2 : d < LOD_LO ? 3 : 4);
 
 export class Section {
   constructor(track, spec) {
@@ -366,7 +367,7 @@ export class Section {
     }
   }
 
-  // Trees are drawn as instanced meshes, four per variant and material, from full geometry down
+  // Trees are drawn as instanced meshes, five per variant and material, from full geometry down
   // to the lightest. A few times a second each section sorts its trees between them by distance,
   // and leaves out trees outside the view or lost in the fog.
   addTrees(items) {
@@ -398,7 +399,7 @@ export class Section {
         it.c.y += it.H * 0.5;
         it.rad = it.H * 0.6;
       }
-      this.treeSets.push({ list, lods: [mk(it0.v.geoHi), mk(it0.v.geoMid), mk(it0.v.geoLo), mk(it0.v.geoFar)] });
+      this.treeSets.push({ list, lods: it0.v.geos.map(mk) });
     }
     this.lodT = -1;
     this.updaters.push((t, cam) => this.cullTrees(t, cam));
@@ -420,7 +421,7 @@ export class Section {
     cp.copy(cam.position).sub(this.group.position);
     const gp = this.group.position;
     for (const set of this.treeSets) {
-      const n = [0, 0, 0, 0];
+      const n = set.lods.map(() => 0);
       const put = (it, l, mode) => {
         const m = set.lods[l], i = n[l]++;
         m.setMatrixAt(i, it.m);

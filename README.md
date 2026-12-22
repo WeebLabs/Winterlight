@@ -41,14 +41,17 @@ Villages slot in through this mechanism. `VillageSection` (`src/sections/village
 
 ## Trees
 
-Each spruce (`src/world/trees.js`) is a stack of whorls of separate drooping branches. A branch is a spray of needles, which is a card cut out by a needle texture drawn once at start-up, rimed with frost, with a few rounded clumps of snow lying along its top that stop short of the tip. A dark core inside the crown hides the sky near the trunk. The gaps between branches toward the outside stay open, which gives the silhouette its ragged edge. The needle cards use alpha to coverage, so their edges stay fine under multisampling.
+Each spruce (`src/world/trees.js`) is a stack of loose whorls of drooping boughs. Up close, a bough is a thin limb carrying up to 18 separate sprigs, with a few more hanging beneath it. Each sprig is its own small card, bowed and turned a little differently from its neighbours and cut out by a needle texture, so needles stay at a believable size and a bough has depth. Snow lies along the limb and out along the sprigs like fingers, and a finer dusting is drawn into the texture. A dark core with a ragged rim hides the sky near the trunk.
 
-There are four levels of detail. Every level has the same branches in the same places, so a tree keeps its outline as it changes level. The lower levels draw each branch and clump of snow with fewer vertices:
+Farther off, a bough is one card carrying a drawing of the same limb, with the same sprigs in the same places (`BOUGH` is the shared plan). Both drawings are made once at start-up, in one texture. The cards use alpha to coverage, so their edges stay fine under multisampling.
 
-- **Full, within 28 m.** It adds small filler sprays between the branches. These draw in toward the trunk, out of sight, between 17 m and 26 m.
-- **Middle, to 60 m.** It has no filler sprays.
-- **Light, to 100 m.** It draws each branch and clump with fewer vertices again.
-- **Lightest, beyond 100 m.** It draws one clump of snow per branch.
+There are five levels of detail. Every level has the same boughs in the same places, so a tree keeps its outline as it changes level:
+
+- **Full, within 14 m.** Separate sprigs in two segments, the limbs' wood, and the roundest snow. About 39,000 to 89,000 triangles a tree.
+- **Near, to 30 m.** The same sprigs, flat, with lighter snow. Under 40% of the triangles. The small filler sprays draw in toward the trunk, out of sight, between 18 m and 28 m.
+- **Middle, to 60 m.** One card per bough, and no fillers.
+- **Light, to 100 m.** Fewer vertices again.
+- **Lightest, beyond 100 m.** One clump of snow per bough.
 
 Five times a second, each section sorts its trees between the levels by distance, with 1 m of hysteresis so a tree near a boundary does not flip back and forth. It leaves out trees outside the view. A tree that changes level dissolves from one level's geometry to the other's over 0.6 s. For that time it is drawn at both levels, with complementary patterns of dropped pixels. Between 112 m and 130 m, trees dissolve into the fog the same way, and beyond that they are not drawn at all.
 
@@ -105,7 +108,7 @@ Measured on an Apple M1 Max in headless Chrome, on a 60 Hz clock:
 
 The two versions were timed in turn, twice each. While the laptop is busy or throttled, readings can be two or three times higher.
 
-The drifts and the new trail have only been timed while the GPU was busy with other work. Run in turn with the version before them at 1656 × 1626, they made a frame up to about 20% slower, and typically about 10%. The table needs repeating on an idle machine.
+The drifts and the new trail have only been timed while the GPU was busy with other work. Run in turn with the version before them at 1656 × 1626, they made a frame up to about 20% slower, and typically about 10%. The later rebuild of the trees draws around a million more triangles a frame, but its GPU time, also measured on a busy machine, was within the noise. The table needs repeating on an idle machine.
 
 - **Walking.** Over 40 s at 1600 × 900 and twice the usual speed, with sections baking along the way, no frame in 2,400 took longer than 20 ms.
 - **High refresh rates.** At 3024 × 1964 a frame takes longer than the 8.3 ms that 120 Hz allows, so expect 60 Hz there. The walk has not been timed on a 120 Hz display since these changes.
@@ -127,7 +130,7 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 | `src/gi.js` | The GPU path tracer and bake queue |
 | `src/post.js` | Lit mist, bloom, tone mapping, vignette and grain |
 | `src/sections/` | Section types: the base class, forest and the village placeholder |
-| `src/world/trees.js` | The procedural snow-laden spruce and its needle texture |
+| `src/world/trees.js` | The procedural snow-laden spruce and its needle textures |
 | `src/world/flora.js` | Shrubs, birches, boulders, lantern posts and the twig texture |
 | `src/world/decor.js` | Bulbs, lanterns, string lights, garlands, decorated trees, ornaments and stars |
 | `src/world/kit.js` | Shared materials and shaders (trees, ground snow and trail, bulbs, haze) |
