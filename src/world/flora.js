@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { rng, clamp, TAU, noise2 } from '../util.js';
 import { COLORS } from '../config.js';
 import { Parts } from './trees.js';
@@ -128,15 +128,6 @@ function shrub(seed) {
     const len = 0.7 + 0.45 * r();
     twigCard(P, new THREE.Vector3(Math.cos(th) * 0.04, -0.03, Math.sin(th) * 0.04), dir, bend, len, len * (0.55 + 0.2 * r()), (r() - 0.5) * 2.4, 0.95, TWIG);
   }
-  // the little mound it stands in
-  const R = 0.5, start = P.count, v = new THREE.Vector3(), nn = new THREE.Vector3();
-  for (let i = 0; i <= 5; i++) for (let k = 0; k <= 14; k++) {
-    const f = i / 5, t = (k / 14) * TAU, rr = f * R * (1 + 0.16 * Math.sin(t * 3 + seed));
-    v.set(Math.cos(t) * rr, 0.13 * Math.cos(f * Math.PI * 0.5) ** 1.4 - 0.05 * f, Math.sin(t) * rr);
-    nn.set(Math.cos(t) * f * 0.5, 1, Math.sin(t) * f * 0.5).normalize();
-    P.vert(v, nn, COLORS.snow, 0, 0, 0, 1);
-  }
-  P.grid(start, 6, 15);
   return finish(P);
 }
 
@@ -205,6 +196,22 @@ function boulder(seed) {
   return finish(P);
 }
 
+// a broken lump of snow: rounded, but with a few flat, sheared faces
+function clod(seed) {
+  const g = mergeVertices(new THREE.IcosahedronGeometry(1, 1).deleteAttribute('normal').deleteAttribute('uv')), pos = g.attributes.position;
+  const r = rng(seed), v = new THREE.Vector3();
+  const cuts = Array.from({ length: 5 }, () => [new THREE.Vector3(r() - 0.5, r() * 0.9 - 0.2, r() - 0.5).normalize(), 0.6 + 0.25 * r()]);
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    v.multiplyScalar(1 + 0.3 * noise2(v.x * 1.9 + v.y, v.z * 1.9 - v.y, seed));
+    for (const [n, d] of cuts) { const o = v.dot(n) - d; if (o > 0) v.addScaledVector(n, -o * 0.85); }
+    pos.setXYZ(i, v.x, v.y, v.z);
+  }
+  g.computeVertexNormals();
+  g.userData.shared = true;
+  return g;
+}
+
 // A lantern on a post: returns the post, the glass, and where the flame sits (all in metres).
 function lantern() {
   const parts = [];
@@ -231,7 +238,6 @@ function lantern() {
   add(new THREE.SphereGeometry(0.095, 12, 6, 0, TAU, 0, Math.PI / 2).scale(1, 0.62, 1), COLORS.snow, 0.43, 1.822, 0);
   add(B(0.16, 0.025, 0.16), IRON, 0.43, 1.535, 0);
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) add(B(0.014, 0.23, 0.014), IRON, 0.43 + sx * 0.066, 1.655, sz * 0.066);
-  add(new THREE.SphereGeometry(0.34, 18, 7, 0, TAU, 0, Math.PI / 2).scale(1, 0.4, 1), COLORS.snow, 0, -0.02, 0);
   const post = mergeGeometries(parts, false);
   post.computeBoundingSphere();
   post.userData.shared = true;
@@ -245,6 +251,7 @@ export function makeFlora() {
     shrub: [1, 2, 3, 4].map((k) => shrub(300 + k * 17)),
     birch: [1, 2, 3, 4].map((k) => birch(800 + k * 29)),
     boulder: [1, 2, 3].map((k) => boulder(60 + k * 7)),
+    clod: [1, 2, 3].map((k) => clod(90 + k * 13)),
     lantern: lantern(),
   };
 }

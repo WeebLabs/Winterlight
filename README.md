@@ -65,12 +65,23 @@ These use the spruce shader, so they take the same baked light. Apart from the l
 
 ## Ground snow
 
-The ground strip has the shape of the land, with the trodden trail, its banks, and drifts (`src/track.js`). The ground shader adds finer detail as a height field and shades it by bending the normal:
+The snow is modelled on photographs of real trails and on how wind moves snow. Shapes down to about half a metre are real geometry, so the baked light and shadows follow them.
 
-- **Everywhere.** Soft drifts, wind ripples and fine grain, laid out in world space. They repeat every 256 m, so they line up again after the scene is recentred.
-- **On the trail.** Boot prints from five walkers of different ages, overlapping and some going each way. Each print has snow pushed up around it, and its inside is darker. Between the prints lies lumpy packed snow, along with a sled's two runner grooves, which come and go. All of this repeats over exactly 4096 m along the trail, so sections meet without seams.
+**The trail** (`src/track.js`). `edgeDist(s, lat)` gives the distance to the trail's edge, which wanders, bulges and breaks up differently on each side. The floor is sunken and trampled. Its walls are steep in places and slumped in others, with broken heaps and loose clods along them.
 
-Each kind of detail fades out as it shrinks toward a pixel, so distant snow stays calm. The baked sky light is reduced on detail that faces away from the sky, so the snow keeps its relief in the shade. Toward the moon, the snow has a broad gloss that shows most at low angles.
+**Wind** (`windAt(s)`). Each stretch is more or less exposed, from 0 (sheltered) to 1 (windswept). The wind keeps one compass direction, so which bank it crosses first depends on where the trail is heading.
+
+- **Sheltered stretches.** Soft lumps, and pits where snow has dropped from the branches.
+- **Exposed stretches.** Snow waves with crisp crests, ripples, and crust cut into low steps. The upwind bank grows a sharp lip and the downwind one is packed into a ramp.
+- **Drifts across the trail.** Tongues creep out from the upwind bank, with a long gentle back and a short steep face. They bury the footprints, and some reach right across.
+
+**Around things** (`Section.driftAround`). Conifers have a hollow around the trunk and a lumpy ring where the branches shed snow. Boulders, shrubs and posts gather a mound and trail a tapering tail downwind, with a hollow scoured in front of the solid ones. All of it is stronger where the wind is.
+
+**Fine detail** (the ground shader in `src/world/kit.js`). Old dents trodden into each other, fresher boot prints from three walkers, crumbs, a sled's runner grooves now and then, and grain. It is a height field that bends the normal, and each kind of detail fades out as it shrinks toward a pixel. Its random numbers come from two small textures, because hashing them made the shader much slower.
+
+**Light.** Lying snow is matt. The shading wraps a little past the terminator, as light does in snow, and brightens slightly toward the moon. The only sparkle is the glints of single crystals.
+
+The camera follows `walkH`, the ground evened out over a stride or two, so it does not jolt over the bumps. New sections are built about 2 ms at a time over many frames.
 
 ## Lighting
 
@@ -87,14 +98,16 @@ Each pass is traced in slices of 2 rays per texel across the whole target, added
 
 Measured on an Apple M1 Max in headless Chrome, on a 60 Hz clock:
 
-| | This version | Before the mist and undergrowth |
+| | Before the drifts | Before the mist and undergrowth |
 | --- | --- | --- |
 | GPU time per frame, 1656 × 1626 | 4.9 to 5.2 ms | 4.8 to 5.2 ms |
 | GPU time per frame, 3024 × 1964 | 8.9 to 9.4 ms | 9.8 to 10.5 ms |
 
 The two versions were timed in turn, twice each. While the laptop is busy or throttled, readings can be two or three times higher.
 
-- **Walking.** Over 40 s at 1600 × 900 and twice the usual speed, with sections baking along the way, between 0 and 12 frames in 2,400 took longer than 20 ms, across three runs.
+The drifts and the new trail have only been timed while the GPU was busy with other work. Run in turn with the version before them at 1656 × 1626, they made a frame up to about 20% slower, and typically about 10%. The table needs repeating on an idle machine.
+
+- **Walking.** Over 40 s at 1600 × 900 and twice the usual speed, with sections baking along the way, no frame in 2,400 took longer than 20 ms.
 - **High refresh rates.** At 3024 × 1964 a frame takes longer than the 8.3 ms that 120 Hz allows, so expect 60 Hz there. The walk has not been timed on a 120 Hz display since these changes.
 
 ## Mist, bloom and sky

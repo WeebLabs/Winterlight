@@ -14,7 +14,6 @@ import { rng, pick, TAU } from '../util.js';
 */
 export class ForestSection extends Section {
   build() {
-    this.buildGround();
     const T = this.track, kit = this.kit;
     const r = rng(this.spec.seed);
     const items = this.scatterTrees();

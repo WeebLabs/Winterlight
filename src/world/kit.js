@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { makeTreeVariants, makeNeedleTexture, NEEDLE_TEX, FILL_FADE, FAR_FADE, LOD_XF } from './trees.js';
+import { rng } from '../util.js';
 import { makeFlora, makeTwigTexture } from './flora.js';
 import { COLORS, FOG_DENSITY, MOON_DIR } from '../config.js';
 import { LAT_MAX, LAT_POW, VOL_H } from '../gi.js';
@@ -226,33 +227,51 @@ function ornOBC(sh) {
   #include <opaque_fragment>`);
 }
 /*
-  Ground snow. On top of the strip's own shape (track.js), the shader adds detail as a height
-  field, shaded by bumping the normal:
-  - everywhere: soft drifts, wind ripples running across the wind, and fine grain, in world
-    space, repeating every 256 m so they survive the scene's rebasing (uSpkShift);
-  - on the trail, in (s, lat): boot prints from five walkers of different ages, overlapping,
-    with snow pushed up around them; lumpy packed snow between them; and a sled's two runner
-    grooves, which come and go. Every pattern along the trail repeats over exactly 4096 m.
+  Ground snow, modelled on photographs of real trails. The strip's own shape (track.js) holds
+  everything down to about half a metre: the sunken floor, its ragged edges and the heaps along
+  them. The shader adds the rest as a height field, shaded by bending the normal:
+  - off the trail: soft drifts, small pits where snow has dropped from the branches, and a
+    coarse grain; where the wind gets in, ripples and a crust cut into low steps. All of it is in world space, repeating every 256 m so they survive the
+    scene's rebasing (uSpkShift);
+  - on the trail, in (s, lat): a floor of old, overlapping dents trodden into each other, with the
+    fresher boot prints of three walkers on top, crumbs between them, and now and then a sled's
+    runner grooves. Every pattern along the trail repeats over exactly 4096 m;
+  - along the edge: crumbled snow, thickest where the wall has broken.
   Each kind of detail fades out as it shrinks toward a pixel, so the snow stays calm far away.
-  Lighting adds a soft gloss toward the moon, which shows most at low angles, and glints.
+  Lying snow is matt. Light enters it, scatters and leaves some way off, so shading is wrapped
+  a little past the terminator, and the only shine is a slight brightening toward the moon and
+  the glints of single crystals.
 */
 function groundOBC(sh) {
     Object.assign(sh.uniforms, this.userData.gi.uniforms);
     sh.uniforms.uSpkShift = this.userData.U.uSpkShift;
     sh.uniforms.uSpkLight = this.userData.U.uSpkLight;
+    sh.uniforms.tRand = this.userData.U.tRand;
+    sh.uniforms.tLattice = this.userData.U.tLattice;
     giVertex(sh);
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vSpkW;\nattribute vec2 aTrail;\nvarying vec2 vTrail;\nvarying float vTrailS;\nuniform float uGILmS0;')
-      .replace('#include <project_vertex>', '#include <project_vertex>\n  vSpkW = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vTrail = aTrail;\n  vTrailS = aTrail.x - uGILmS0;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vSpkW;\nattribute vec2 aTrail;\nattribute vec2 aEdge;\nvarying float vEdge, vExpo;\nvarying vec2 vTrail;\nvarying float vTrailS;\nuniform float uGILmS0;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\n  vSpkW = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vTrail = aTrail;\n  vEdge = aEdge.x;\n  vExpo = aEdge.y;\n  vTrailS = aTrail.x - uGILmS0;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
 varying vec3 vSpkW;
 varying vec2 vTrail;
-varying float vTrailS;
+varying float vTrailS, vEdge, vExpo;
 uniform vec3 uSpkShift, uSpkLight;
+uniform sampler2D tRand, tLattice;
 vec3 spkHash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.xxy + p.yxx) * p.zyx); }
 ${NOISE_GLSL}
 ${GI_FRAG_DECL}
+// Random numbers come from two 256 x 256 textures, which cost far less than hashing: tRand has
+// four in each texel, and tLattice has the four at the corners of a cell of value noise. So
+// these patterns repeat every 256 cells, and a cell must divide the repeats above into 256s.
+vec4 rand4(vec2 i, float seed) { return texelFetch(tRand, ivec2(mod(i + seed * vec2(37.0, 101.0), 256.0)), 0); }
+float cellNoise(vec2 i, vec2 f, float seed) {
+  vec4 v = texelFetch(tLattice, ivec2(mod(i + seed * vec2(37.0, 101.0), 256.0)), 0);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(v.x, v.y, f.x), mix(v.z, v.w, f.x), f.y);
+}
+float tNoise(vec2 p, float seed) { vec2 i = floor(p); return cellNoise(i, p - i, seed); }
 // value noise whose lattice repeats every P cells
 float pNoise(vec2 p, vec2 P, float seed) {
   vec2 i = floor(p), f = fract(p);
@@ -265,20 +284,34 @@ float gTS;   // distance into the section of the point being shaded
 // The same for a pattern along the trail with cells c metres long and w wide. Distance along the
 // trail reaches 4096 m, where a float is too coarse for detail this fine, so whole cells are
 // counted from the section's start and only the distance into the section is interpolated.
-float sNoise(float l, vec2 c, vec2 P, float seed) {
+float sNoise(float l, vec2 c, float seed) {
   float i0 = floor(uGILmS0 / c.x);
-  vec2 p = vec2((gTS + (uGILmS0 - i0 * c.x)) / c.x, l / c.y);
-  vec2 i = floor(p), f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  i.x += i0;
-  vec2 a = mod(i, P), b = mod(i + 1.0, P);
-  return mix(mix(tnHash(vec3(a, seed)), tnHash(vec3(b.x, a.y, seed)), f.x),
-             mix(tnHash(vec3(a.x, b.y, seed)), tnHash(vec3(b, seed)), f.x), f.y);
+  vec2 p = vec2((gTS + (uGILmS0 - i0 * c.x)) / c.x, l / c.y), i = floor(p);
+  return cellNoise(vec2(i.x + i0, i.y), p - i, seed);
 }
 // a boot print's outline: negative inside. p is (toward the toe, across), in metres
 float bootD(vec2 p) {
   float t = clamp((p.x + 0.085) / 0.15, 0.0, 1.0);
   return length(vec2(p.x - mix(-0.085, 0.065, t), p.y)) - mix(0.042, 0.054, t);
+}
+// Old dents trodden into each other: up to one in each cell c (m), of random depth, size and
+// turn. warp (in cells) pushes the grid about so its rows do not show, and busy (0 to 1) is how
+// much of it is trodden. Returns how deep the point lies in the deepest, 0 to 1.
+float dents(float l, vec2 c, float seed, vec2 warp, float busy) {
+  float i0 = floor(uGILmS0 / c.x);   // see sNoise
+  vec2 p = vec2((gTS + (uGILmS0 - i0 * c.x)) / c.x, l / c.y) + warp, i = floor(p - 0.5);
+  float m = 0.0;
+  for (int k = 0; k < 4; k++) {
+    vec2 o = i + vec2(k & 1, k >> 1);
+    vec4 h = rand4(vec2(o.x + i0, o.y), seed);
+    vec2 d = p - o - 0.5 - (h.xy - 0.5) * 0.5;
+    d.y += d.x * (h.x - 0.5) * 0.7;
+    d.x *= 0.75 + 0.5 * h.z;
+    float q = length(d) / (0.26 + 0.24 * h.y);
+    float on = smoothstep(0.0, 0.25, busy - h.w);
+    m = max(m, on * (0.2 + 0.8 * h.z) * (1.0 - smoothstep(0.25, 1.0, q)));
+  }
+  return m;
 }
 float gPrint, gCrumb;
 // One walker's prints along the trail: a step every 'stride' m (which divides 4096), feet 0.2 m
@@ -290,7 +323,7 @@ void walker(vec2 t, float line, float stride, float N, float dir, float depth, f
   float i = i0 + floor(st), f = fract(st);
   float side = mod(i, 2.0) < 1.0 ? -1.0 : 1.0;
   float ci = mod(i, N);
-  vec3 h = vec3(tnHash(vec3(ci, seed, 7.0)), tnHash(vec3(ci, seed, 11.0)), tnHash(vec3(ci, seed, 13.0)));
+  vec4 h = rand4(vec2(ci, floor(ci / 256.0)), seed);
   vec2 d = vec2((f - 0.5 - (h.x - 0.5) * 0.12) * stride, t.y - line - side * 0.1 - (h.y - 0.5) * 0.05);
   float ang = side * (0.08 + 0.14 * h.z);   // toes turned out
   d = vec2(d.x * cos(ang) + d.y * sin(ang), -d.x * sin(ang) + d.y * cos(ang));
@@ -303,73 +336,114 @@ void walker(vec2 t, float line, float stride, float N, float dir, float depth, f
   rim = max(rim, depth * 0.3 * r);
   mark = max(mark, p * (depth / 0.04));
 }
-// trail detail as a height field in (s, lat); fw is the size of a pixel there, in metres
-float trailHeight(vec2 t, float fw) {
+// trail detail as a height field in (s, lat); fw is the size of a pixel there, in metres, and
+// ed how far the point is outside the trail's edge
+float trailHeight(vec2 t, float fw, float ed) {
   float s = t.x, l = t.y;
   float k = 6.2831853 / 4096.0;
   float wander = 0.32 * sin(s * k * 32.0) + 0.12 * sin(s * k * 100.0 + 1.0);
-  float onTrail = 1.0 - smoothstep(0.9, 1.4, abs(l));
   gPrint = 0.0;
-  gCrumb = (sNoise(l, vec2(0.04), vec2(102400.0, 4096.0), 43.0) - 0.5) * 0.022;   // crumbled edges
-  if (onTrail <= 0.0) return 0.0;
+  float n1 = sNoise(l, vec2(0.16), 41.0), n2 = sNoise(l, vec2(0.04), 43.0);
+  gCrumb = (n2 - 0.5) * 0.03 + (n1 - 0.5) * 0.02;   // crumbled edges of prints
+  float e = ed + (n1 - 0.5) * 0.22 + (n2 - 0.5) * 0.06;
+  float worn = 1.0 - smoothstep(-0.16, 0.06, e), rim = exp(-(e - 0.04) * (e - 0.04) / 0.035);
+  // the trodden floor
+  float f1 = 1.0 - smoothstep(0.07, 0.22, fw);
+  float h = 0.0;
+  if (f1 > 0.0 && worn > 0.0) {
+    vec2 wp = vec2(sNoise(l, vec2(0.64, 0.45), 63.0), sNoise(l, vec2(0.5, 0.6), 64.0)) - 0.5;
+    // people keep to the middle, and some stretches are trodden harder than others
+    float busy = (0.35 + 0.75 * sNoise(l, vec2(1.6, 0.7), 65.0)) * (1.0 - smoothstep(-0.75, 0.05, ed)) + 0.12;
+    float d1 = dents(l, vec2(0.32, 0.23), 61.0, wp * 1.3, busy), d2 = dents(l + 0.07, vec2(0.25, 0.17), 67.0, wp.yx * 1.5, busy);
+    h -= (d1 * 0.040 + d2 * 0.026) * f1;
+    gPrint = max(d1, d2) * 0.45 * f1;
+  }
   // sled runners, half filled in places
   float c = abs(l - wander) - 0.27;
-  float runs = smoothstep(0.45, 0.75, pNoise(vec2(s / 3.2, 0.5), vec2(1280.0, 64.0), 31.0));
-  float runner = (exp(-c * c / 0.0022) * 0.016 - exp(-pow(abs(c) - 0.06, 2.0) / 0.0012) * 0.003) * runs;
-  // boot prints from five walkers, from fresh and crisp to old and half drifted over, some going
-  // each way, so the middle of the trail is churned
-  float pit = 0.0, rim = 0.0;
-  float printFade = 1.0 - smoothstep(0.015, 0.05, fw);
-  if (printFade > 0.0) {
-    walker(t, -0.42 + 0.14 * sin(s * k * 45.0 + 2.0) - wander * 0.3, 0.64, 6400.0, 1.0, 0.042, 0.032, 3.0, pit, rim, gPrint);
-    walker(t, -0.08 + 0.1 * sin(s * k * 61.0), 0.8, 5120.0, 1.0, 0.036, 0.036, 5.0, pit, rim, gPrint);
-    walker(t, 0.3 + 0.12 * sin(s * k * 37.0 + 4.0) + wander * 0.2, 0.512, 8000.0, -1.0, 0.03, 0.034, 9.0, pit, rim, gPrint);
-    walker(t, 0.05 + 0.2 * sin(s * k * 23.0 + 1.0), 0.64, 6400.0, -1.0, 0.026, 0.045, 13.0, pit, rim, gPrint);
-    walker(t, -0.28 + 0.16 * sin(s * k * 29.0 + 5.0), 0.8, 5120.0, 1.0, 0.024, 0.055, 17.0, pit, rim, gPrint);
-    gPrint *= printFade;
+  float runs = smoothstep(0.62, 0.85, pNoise(vec2(s / 3.2, 0.5), vec2(1280.0, 64.0), 31.0));
+  h -= exp(-c * c / 0.0016) * 0.012 * runs * (0.6 + 0.8 * n1);
+  // fresher boot prints on top, some going each way
+  float pit = 0.0, prim = 0.0, mark = 0.0, pf = 1.0 - smoothstep(0.02, 0.075, fw);
+  if (pf > 0.0) {
+    walker(t, -0.38 + 0.18 * sin(s * k * 45.0 + 2.0) - wander * 0.3, 0.64, 6400.0, 1.0, 0.042, 0.026, 3.0, pit, prim, mark);
+    walker(t, 0.32 + 0.16 * sin(s * k * 37.0 + 4.0) + wander * 0.2, 0.512, 8000.0, -1.0, 0.032, 0.034, 9.0, pit, prim, mark);
+    walker(t, 0.02 + 0.24 * sin(s * k * 61.0), 0.8, 5120.0, 1.0, 0.028, 0.042, 5.0, pit, prim, mark);
+    h = mix(h, h * 0.35, min(mark, 1.0) * pf) + (pit + prim * (1.0 - min(mark, 1.0))) * pf;
+    gPrint = max(gPrint, mark * pf);
   }
-  float prints = (pit + rim * (1.0 - min(gPrint, 1.0))) * printFade;
-  // lumpy packed snow between the prints
-  float packed = (sNoise(l, vec2(0.16), vec2(25600.0, 4096.0), 41.0) - 0.5) * 0.016 * (1.0 - smoothstep(0.015, 0.045, fw))
-    + (sNoise(l, vec2(0.4), vec2(10240.0, 4096.0), 42.0) - 0.5) * 0.042 * (1.0 - smoothstep(0.05, 0.16, fw))
-    + (sNoise(l, vec2(0.8, 0.5), vec2(5120.0, 4096.0), 44.0) - 0.5) * 0.05 * (1.0 - smoothstep(0.1, 0.3, fw));
-  return (-runner + prints + packed) * onTrail;
+  h *= worn;
+  gPrint *= worn;
+  // crumbs, loose on the floor and heaped along the broken edge
+  float cr = 1.0 - smoothstep(0.012, 0.035, fw);
+  float loose = worn * 0.45 + rim;
+  h += loose * (n1 - 0.5) * 0.034 * (1.0 - smoothstep(0.05, 0.13, fw));
+  // loose crumbs, each a little dome
+  if (cr > 0.0 && loose > 0.05) {
+    float some = smoothstep(0.35, 0.75, sNoise(l, vec2(0.64, 0.5), 72.0));   // in patches
+    h += loose * cr * some * (0.6 + 0.8 * n2) * (dents(l, vec2(0.08), 71.0, vec2(n1 * 0.5), 0.3) * 0.012
+      + dents(l + 0.02, vec2(0.04), 73.0, vec2(n1 * 0.6), 0.45) * 0.006);
+  }
+  return h;
 }
 // wind-shaped detail in world space: everything repeats every 256 m
-float windHeight(vec2 x, float fw, float trail) {
-  float h = 0.0;
-  // soft drifts
-  h += (pNoise(x / 3.2, vec2(80.0), 51.0) - 0.5) * 0.07 * (1.0 - smoothstep(0.4, 1.2, fw));
-  h += (pNoise(x / 1.6, vec2(160.0), 52.0) - 0.5) * 0.03 * (1.0 - smoothstep(0.2, 0.6, fw));
-  // ripples across the wind, which blows along (4, 3) / 5; bent by the drifts
-  vec2 w = vec2(4.0 * x.x + 3.0 * x.y, -3.0 * x.x + 4.0 * x.y);
-  float bend = pNoise(x / 3.2, vec2(80.0), 53.0) * 3.0;
-  float rp = 1.0 - smoothstep(0.035, 0.11, fw);
-  if (rp > 0.0) {
-    float r1 = pNoise(vec2(w.x * 0.625 + bend, w.y * 0.125), vec2(160.0, 32.0), 54.0); r1 = 4.0 * r1 * (1.0 - r1);
-    float r2 = pNoise(vec2(w.x * 1.5625 + bend * 2.0, w.y * 0.3125), vec2(400.0, 80.0), 55.0); r2 = 4.0 * r2 * (1.0 - r2);
-    h += (r1 * r1 * 0.010 + r2 * r2 * 0.004 * (1.0 - smoothstep(0.015, 0.04, fw))) * rp * (1.0 - 0.85 * trail);
+// bend is a slow noise that bends the wind's patterns and decides where they show
+float windHeight(vec2 x, float fw, float trail, float bend) {
+  float h = 0.0, off = 1.0 - trail;
+  if (off > 0.0) {
+    // soft drifts, only where nobody has walked
+    h += (tNoise(x, 52.0) - 0.5) * 0.024 * (1.0 - smoothstep(0.15, 0.45, fw)) * off;
+    h += (tNoise(x * 2.0, 58.0) - 0.5) * 0.012 * (1.0 - smoothstep(0.07, 0.2, fw)) * off;
   }
-  // grain
-  h += (pNoise(x / 0.064, vec2(4000.0), 56.0) - 0.5) * 0.004 * (1.0 - smoothstep(0.006, 0.018, fw));
+  vec2 w = vec2(4.0 * x.x + 3.0 * x.y, -3.0 * x.x + 4.0 * x.y);   // along and across the wind, which blows toward (4, 3) / 5
+  // where the wind gets in, it has cut the crust into low steps drawn out along it
+  float cutF = (1.0 - smoothstep(0.08, 0.25, fw)) * off * vExpo;
+  if (cutF > 0.0) {
+    float t = pNoise(vec2(w.x * 0.125 + bend * 1.5, w.y * 0.625 + bend * 2.0), vec2(32.0, 160.0), 60.0);
+    h += (smoothstep(0.40, 0.62, t) + 0.6 * smoothstep(0.66, 0.84, t)) * 0.016 * cutF * smoothstep(0.35, 0.6, bend);
+  }
+  float rp = (1.0 - smoothstep(0.03, 0.09, fw)) * off;
+  if (rp > 0.0) {
+    // ripples across the wind, bent by the drifts, in patches
+    float rip = rp * vExpo * (1.0 - smoothstep(0.4, 0.65, bend));
+    if (rip > 0.0) {
+      float r2 = pNoise(vec2(w.x * 1.5625 + bend * 6.0, w.y * 0.3125), vec2(400.0, 80.0), 55.0);
+      h += 4.0 * r2 * (1.0 - r2) * 0.011 * rip;
+    }
+    // pits left by snow dropping from the branches
+    vec2 p = x * 2.0, i = floor(p), f = fract(p) - 0.5;
+    vec4 v = rand4(i, 71.0);
+    if (v.z > 0.84 + 0.14 * vExpo) {
+      float q = length(f - (v.xy - 0.5) * 0.6) / (0.06 + 0.13 * v.w);
+      h += (exp(-(q - 1.25) * (q - 1.25) * 9.0) * 0.25 - (1.0 - smoothstep(0.3, 1.1, q))) * 0.016 * rp;
+    }
+  }
+  // grain: snow is a heap of crystals and small lumps, never a smooth sheet
+  h += (tNoise(x * 16.0, 56.0) - 0.5) * 0.0075 * (1.0 - smoothstep(0.012, 0.035, fw));
+  h += (tNoise(x * 50.0, 59.0) - 0.5) * 0.0032 * (1.0 - smoothstep(0.004, 0.012, fw));
   return h;
 }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
   vec2 gX = vSpkW.xz + uSpkShift.xz;
   float gFwW = length(fwidth(gX));
   float gFw = length(fwidth(vTrail));
-  float gTrail = 1.0 - smoothstep(0.9, 1.4, abs(vTrail.y));
-  float gH = windHeight(gX, gFwW, gTrail);
-  // The trail's slope is measured across a small step in each direction. Screen derivatives of
-  // the height itself come in 2 x 2 pixel blocks, which showed as steps along the prints' edges.
+  float gTrail = 1.0 - smoothstep(-0.2, 0.1, vEdge);
+  // Slopes are measured across a small step in each direction. Screen derivatives of the height
+  // itself come in 2 x 2 pixel blocks, which showed as steps along sharp edges.
+  vec2 gW = vec2(0.0);
+  if (gFwW < 0.45) {
+    float e = max(gFwW * 0.7, 0.004), bend = pNoise(gX / 3.2, vec2(80.0), 53.0), h0 = windHeight(gX, gFwW, gTrail, bend);
+    gW = (vec2(windHeight(gX + vec2(e, 0.0), gFwW, gTrail, bend), windHeight(gX + vec2(0.0, e), gFwW, gTrail, bend)) - h0) / e;
+  }
   vec2 gG = vec2(0.0);
   gPrint = 0.0;
-  if (gTrail > 0.0) {
+  float gCav = 0.0;
+  if (vEdge < 0.7 && gFw < 0.35) {
     float e = max(gFw * 0.7, 0.004);
     gTS = vTrailS + e;
-    float hs = trailHeight(vTrail + vec2(e, 0.0), gFw);
+    float hs = trailHeight(vTrail + vec2(e, 0.0), gFw, vEdge);
     gTS = vTrailS;
-    float hl = trailHeight(vTrail + vec2(0.0, e), gFw), h0 = trailHeight(vTrail, gFw);
+    float hl = trailHeight(vTrail + vec2(0.0, e), gFw, vEdge + sign(vTrail.y) * e), h0 = trailHeight(vTrail, gFw, vEdge);
+    gCav = clamp(-h0 / 0.05, 0.0, 1.0);
     gG = vec2(hs - h0, hl - h0) / e;
   }
   // packed snow in prints is a little greyer, and faint drifts of brighter, finer snow lie on top
@@ -383,23 +457,18 @@ float windHeight(vec2 x, float fw, float trail) {
     // the detail turned away from the sky gets less of it, and the inside of a print less again.
     vec3 n0W = inverseTransformDirection(gN0, viewMatrix);
     float sky = (1.0 + nW.y) / (1.0 + n0W.y);
-    float cav = 1.0 - 0.45 * min(gPrint, 1.0);
+    float cav = 1.0 - 0.4 * gCav;
     reflectedLight.indirectDiffuse += lm.rgb * sky * cav * BRDF_Lambert(material.diffuseColor);
-    float nl = max(dot(nW, uMoonDirW), 0.0);
-    reflectedLight.directDiffuse += lm.a * uMoonE * nl * (1.0 - 0.2 * min(gPrint, 1.0)) * BRDF_Lambert(material.diffuseColor);
-    // a broad gloss toward the moon (GGX, roughness 0.5), strongest at low angles
-    vec3 L = normalize((viewMatrix * vec4(uMoonDirW, 0.0)).xyz), V = normalize(vViewPosition), Hh = normalize(L + V);
-    float nv = max(dot(normal, V), 1e-3), nh = max(dot(normal, Hh), 0.0), vh = max(dot(V, Hh), 0.0);
-    float a2 = 0.0625, dd = nh * nh * (a2 - 1.0) + 1.0;
-    float D = a2 / (PI * dd * dd), kk = 0.125;
-    float G = 0.25 / ((nl * (1.0 - kk) + kk) * (nv * (1.0 - kk) + kk));
-    float F = 0.03 + 0.97 * pow(1.0 - vh, 5.0);
-    reflectedLight.directSpecular += lm.a * uMoonE * nl * D * G * F * 0.8;
+    // Wrapped, and lit a little through the snow. The floor of a hollow sees less of a low moon.
+    float nl = max((dot(nW, uMoonDirW) + 0.22) / 1.22, 0.0);
+    vec3 Vw = normalize(cameraPosition - vSpkW);
+    float fwd = max(-dot(normalize(Vw.xz + 1e-4), normalize(uMoonDirW.xz)), 0.0) * (1.0 - max(Vw.y, 0.0));
+    reflectedLight.directDiffuse += lm.a * uMoonE * nl * (0.88 + 0.30 * fwd * fwd) * (1.0 - 0.35 * gCav) * BRDF_Lambert(material.diffuseColor);
   }`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   {
     vec2 tS = vec2(dFdx(vTrailS), dFdy(vTrailS)), tL = vec2(dFdx(vTrail.y), dFdy(vTrail.y));
-    vec2 dH = vec2(dFdx(gH), dFdy(gH)) + gG.x * tS + gG.y * tL;
+    vec2 dH = gW.x * vec2(dFdx(vSpkW.x), dFdy(vSpkW.x)) + gW.y * vec2(dFdx(vSpkW.z), dFdy(vSpkW.z)) + gG.x * tS + gG.y * tL;
     vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition);
     vec3 r1 = cross(sy, normal), r2 = cross(normal, sx);
     float det = dot(sx, r1) * faceDirection;
@@ -423,6 +492,16 @@ float windHeight(vec2 x, float fw, float trail) {
 #include <opaque_fragment>`);
 }
 
+// The random numbers behind the ground shader's patterns (see rand4 there).
+function randomTextures() {
+  const N = 256, r = rng(20251224), a = new Uint8Array(N * N * 4), b = new Uint8Array(N * N * 4);
+  for (let i = 0; i < a.length; i++) a[i] = Math.floor(r() * 256);
+  const at = (x, y) => a[((y % N) * N + (x % N)) * 4];
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) b.set([at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)], (y * N + x) * 4);
+  const tex = (d) => { const t = new THREE.DataTexture(d, N, N, THREE.RGBAFormat); t.needsUpdate = true; return { value: t }; };
+  return { tRand: tex(a), tLattice: tex(b) };
+}
+
 export function makeKit() {
   const U = {
     uTime: { value: 0 },
@@ -432,6 +511,7 @@ export function makeKit() {
     uSpkShift: { value: new THREE.Vector3() },   // scene origin, mod 256 m, so glints survive a rebase
     uSpkLight: { value: MOON_DIR.clone() },
     tNeedle: { value: makeNeedleTexture() },
+    ...randomTextures(),
     uLodNow: { value: 0 },         // wall clock (s) for trees changing level of detail
   };
 

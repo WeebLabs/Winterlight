@@ -13,7 +13,6 @@ import { Section } from './base.js';
 */
 export class VillageSection extends Section {
   build() {
-    this.buildGround();
     this.items = this.scatterTrees();
     this.addTrees(this.items);
   }

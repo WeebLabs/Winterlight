@@ -86,6 +86,7 @@ export class Decor {
     const glass = new THREE.Mesh(L.glass, sec.kit.glassMat);
     glass.applyMatrix4(m);
     sec.group.add(post, glass);
+    sec.piles.push({ kind: 'post', s, lat, size: 1 });
     const f = L.flame.clone().applyMatrix4(m);
     this.bulb(f, 7, 0.07);
     this.glow(f, 1.1, 0.03);

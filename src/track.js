@@ -1,4 +1,4 @@
-import { rng, smoothstep, lerp, noise2, fbm2 } from './util.js';
+import { rng, smoothstep, lerp, clamp, hash2, noise2, fbm2 } from './util.js';
 import { SECTION_TYPES } from './sections/index.js';
 
 /*
@@ -26,7 +26,11 @@ export const BLEND = 30; // half-width of the style blend at a seam (m)
 const AHEAD = 340;       // build this far ahead: a section is baked once the next one exists,
                          // so everything within ~240 m is lit (fog hides all beyond ~180 m)
 const BEHIND = 30;       // drop sections once they are this far behind
+const BUILD_MS = 2;       // time spent each frame on the section being built (ms)
 const REBASE = 1000;     // move the scene origin after this many metres
+
+const WIND = [0.8, 0.6];   // the direction the wind blows, in world x and z (the ground shader's ripples use it too)
+const TONGUE = 11;         // one drift may cross the trail in every stretch this long (m)
 
 function mixStyle(a, b, t) {
   const o = {};
@@ -45,6 +49,8 @@ export class Track {
     this.planR = rng(this.seed ^ 0xa5a5a5);
     this.plan = [];
     this.live = [];
+    this.first = 0;          // where the first section built starts
+    this.building = null;    // the section being built, as a running buildSteps()
     this.shift = { x: 0, z: 0 };
     this.forestRun = 0;
     this.villageAfter = opts.villageAfter ?? 3 + Math.floor(this.planR() * 3);
@@ -146,18 +152,119 @@ export class Track {
 
   /* ---------------- ground ---------------- */
 
-  groundH(s, lat) {
-    const st = this.styleAt(s), a = Math.abs(lat), w = st.trailHalf, sd = this.seed;
-    let y = this.elevAt(s);
-    y -= 0.14 * (1 - smoothstep(w * 0.55, w + 0.25, a));                       // trodden trail
-    const bank = a - (w + 0.85);
-    y += 0.28 * Math.exp(-(bank * bank) / 0.35) * (0.75 + 0.5 * noise2(s / 5, lat > 0 ? 3 : 9, sd));
+  // How exposed the trail is to the wind at s, from 0 (sheltered: snow lies where it fell, in
+  // soft lumps) to 1 (scoured and drifted), and which way the wind blows there: `along` the
+  // trail and to its `left`, as a unit vector.
+  windAt(s) {
+    const h = this.headingAt(s), dx = Math.sin(h), dz = -Math.cos(h);
+    return {
+      expo: smoothstep(-0.55, 0.5, noise2(s / 42, 1.5, this.seed + 101)),
+      along: WIND[0] * dx + WIND[1] * dz, left: WIND[0] * dz - WIND[1] * dx,
+    };
+  }
+  // Everything about the ground that depends on s alone. Neighbouring points along a row of the
+  // strip share it, so the last one is kept.
+  rowAt(s) {
+    if (this.row?.s === s) return this.row;
+    const sd = this.seed, st = this.styleAt(s), wind = this.windAt(s);
+    const row = { s, st, wind, elev: this.elevAt(s), mid: 0.28 * noise2(s / 12, 4.5, sd + 41), depth: 0.17 + 0.05 * noise2(s / 9, 2.5, sd + 59), sides: [], tongues: [] };
+    for (const k of [17.5, 3.5]) {   // right, left
+      const up = (k === 3.5 ? -1 : 1) * wind.left * wind.expo;   // 1: this bank is upwind of the trail, -1: downwind
+      row.sides.push({
+        up: Math.max(0, up), down: Math.max(0, -up),
+        edge: st.trailHalf * (0.92 + 0.24 * noise2(s / 7.3, k, sd + 43)) + 0.24 * noise2(s / 2.1, k, sd + 47) + 0.13 * noise2(s / 0.8, k, sd + 53),
+        wall: (0.16 + 0.34 * (0.5 + 0.5 * noise2(s / 3.1, k, sd + 61)) ** 2) * (1 - 0.45 * Math.max(0, up)) + 0.4 * Math.max(0, -up),
+        heap: Math.max(0, 0.25 + noise2(s / 4.3, k, sd + 67)) * (1 - 0.6 * wind.expo),
+        heapAt: 0.22 + 0.12 * noise2(s / 1.6, k, sd + 73),
+        shoulder: 0.13 * (0.5 + 0.5 * noise2(s / 8, k, sd + 79)),
+        lip: 0.6 + 0.5 * noise2(s / 2.6, k, sd + 109),
+      });
+    }
+    const c = Math.floor(s / TONGUE);
+    for (let i = c - 1; i <= c + 1; i++) {
+      const h = (n) => hash2(i, n, sd + 107), at = (i + 0.15 + 0.7 * h(0)) * TONGUE;
+      const wd = this.windAt(at), side = wd.left < 0 ? 1 : -1;   // the bank it grows from
+      if (h(1) > 0.06 + 0.75 * wd.expo || Math.abs(wd.left) < 0.3) continue;
+      const half = 0.8 + 1.9 * h(2), skew = clamp(wd.along / Math.abs(wd.left), -0.9, 0.9);
+      if (Math.abs(s - at) > half + 5) continue;
+      row.tongues.push({ at, side, half, skew, reach: lerp(0.9, 2 * st.trailHalf + 1.4, h(3) ** 1.2), H: 0.09 + 0.15 * h(4) });
+    }
+    return (this.row = row);
+  }
+  // How far a point is outside the edge of the trodden trail (m, negative on the trail). Real
+  // trails are never even: the edge wanders, bulges where people stepped aside, and is broken
+  // up at the scale of single steps. The two sides are unrelated.
+  edgeDist(s, lat) {
+    const row = this.rowAt(s), side = lat - row.mid;
+    return Math.abs(side) - row.sides[side > 0 ? 1 : 0].edge;
+  }
+  // Drifts that have crept over the trail from the upwind bank: a long gentle back, rounded
+  // horns, and a short steep face at the downwind end, where the snow slides off the brink.
+  tongueH(s, lat, row = this.rowAt(s)) {
+    let y = 0;
+    for (const g of row.tongues) {
+      const u = row.st.trailHalf + 0.9 - g.side * lat;       // how far downwind of its bank
+      const t = (s - g.at - g.skew * u) / g.half;
+      if (u < -3 || Math.abs(t) >= 1) continue;
+      const round = 1 - t * t, tip = g.reach * Math.sqrt(round) * (1 + 0.1 * noise2(s / 0.7, g.at, 5));
+      const body = u < 0 ? 0.6 * Math.exp(-u * u / 1.4) : 0.6 + 0.4 * Math.min(1, u / tip);
+      y = Math.max(y, g.H * body * round ** 0.6 * (1 - smoothstep(-0.08, 0.5, u - tip)));
+    }
+    return y;
+  }
+  // The height of the snow. Wind and passing feet shape it; what gathers around trees, shrubs
+  // and boulders is added by the section, which knows where they are (Section.driftAround).
+  // ed is the point's edgeDist, if the caller already has it. Leaves in this.cover how far
+  // drifted snow has buried the trail there, 0 to 1.
+  groundH(s, lat, ed = this.edgeDist(s, lat)) {
+    const row = this.rowAt(s), { st, wind } = row, a = Math.abs(lat), w = st.trailHalf, sd = this.seed;
+    let y = row.elev;
+    this.cover = 0;
+    if (ed < 6) {
+      const b = row.sides[lat - row.mid > 0 ? 1 : 0];
+      const drift = this.tongueH(s, lat, row);
+      this.cover = smoothstep(0.025, 0.08, drift);
+      // the trodden floor sits lower than the snow either side; its wall is steep in places and
+      // slumped in others, and on the side facing the wind it is packed into a ramp
+      const floor = 1 - smoothstep(-b.wall, b.wall * 0.8, ed);
+      y += drift - row.depth * floor;
+      // snow kicked and pushed to the side: a broken line of heaps, missing altogether in places
+      const off = ed - b.heapAt;
+      if (b.heap > 0 && Math.abs(off) < 1) y += 0.15 * b.heap * Math.max(0, 0.55 + 0.75 * noise2(s / 0.75, lat / 0.5, sd + 71)) * Math.exp(-off * off / 0.07);
+      // a broad, low shoulder left by older snowfalls
+      const sh = ed - 0.9;
+      y += b.shoulder * Math.exp(-(sh * sh) / 0.7);
+      // the upwind bank grows a lip: a long back that ends in a sharp brink over the trail
+      if (b.up > 0) y += 0.2 * b.up * b.lip * smoothstep(-0.06, 0.12, ed) * Math.exp(-Math.max(0, ed - 0.12) / 1.0);
+      // the floor is trampled into humps and hollows
+      if (floor > 0) y += floor * (1 - this.cover) * (0.045 * noise2(s / 0.95, lat / 0.6, sd + 83) + 0.022 * noise2(s / 0.55, lat / 0.4, sd + 89));
+    }
     const open = Math.max(w + 0.6, st.clearHalf);
     y += smoothstep(open, open + 10, a) * fbm2(s / 24, lat / 24, 3, sd + 11) * 1.6;   // rolling ground
-    y += (0.07 * noise2(s / 1.7, lat / 1.7, sd + 23) + 0.12 * noise2(s / 4.5, lat / 4.5, sd + 29)) * smoothstep(w + 0.2, w + 2.5, a); // drifts and lumps
+    const lie = smoothstep(0.1, 1.6, ed);
+    if (lie > 0) {
+      // sheltered snow lies in soft lumps and pillows
+      y += (0.05 * noise2(s / 1.3, lat / 1.3, sd + 23) + 0.13 * noise2(s / 3.6, lat / 3.6, sd + 29)) * lie * (1.25 - 0.7 * wind.expo);
+      // exposed snow is blown into waves a few metres apart, with crisp crests across the wind
+      if (wind.expo > 0 && a < 20) {
+        const u = s * 0.5 + lat * 0.866, v = lat * 0.5 - s * 0.866;
+        const n = Math.abs(noise2(u / 3.1 + 0.6 * noise2(s / 5, lat / 5, sd + 113), v / 9, sd + 127));
+        y += 0.26 * wind.expo * ((1 - n) ** 1.6 - 0.4) * lie * (1 - smoothstep(9, 20, a));
+      }
+    }
     y += lat * 0.07 * Math.sin(s / 150 + this.ph[5]) * smoothstep(w, w + 25, a);      // the valley side tilts
     y += 7 * smoothstep(48, 90, a);                                                   // land rises at the edges
     return y;
+  }
+  // the ground as someone walking feels it: evened out over a stride or two
+  walkH(s, lat) {
+    let y = 0, n = 0;
+    for (let k = -4; k <= 4; k++) {
+      const f = Math.exp(-k * k / 7);
+      y += f * this.groundH(s + k * 0.45, lat);
+      n += f;
+    }
+    return y / n;
   }
   // world position of a point on the ground
   worldAt(s, lat, out = {}) {
@@ -175,19 +282,21 @@ export class Track {
 
   /* ---------------- sections ---------------- */
 
-  buildNext() {
+  // Builds the next section, in small steps so that it can be spread over many frames.
+  *buildSteps() {
     const last = this.live[this.live.length - 1];
-    const s0 = last ? last.s1 : 0;
+    const s0 = last ? last.s1 : this.first;
     this.ensurePlan(s0 + 1);
     const spec = this.plan[this.specIndexAt(s0 + 0.01)];
     this.ensureCL(spec.s0 + spec.length + BLEND + 10);
     const sec = new spec.def.cls(this, spec);
     sec.build();
+    yield;
+    yield* sec.groundSteps();
     sec.place();
     this.root.add(sec.group);
     this.live.push(sec);
     this.onBuilt?.(sec);
-    return sec;
   }
   needsBuild(camS) {
     const last = this.live[this.live.length - 1];
@@ -195,10 +304,20 @@ export class Track {
   }
   // build everything needed at once (at startup)
   fill(camS) {
-    while (this.needsBuild(camS)) this.buildNext();
+    this.ensurePlan(camS + 1);
+    this.first = this.plan[this.specIndexAt(Math.max(0, camS - BEHIND))].s0;
+    while (this.building || this.needsBuild(camS)) {
+      this.building ??= this.buildSteps();
+      while (!this.building.next().done);
+      this.building = null;
+    }
   }
   update(camS) {
-    if (this.needsBuild(camS)) this.buildNext();     // at most one section a frame
+    if (!this.building && this.needsBuild(camS)) this.building = this.buildSteps();
+    if (this.building) {
+      const t0 = performance.now();
+      while (this.building && performance.now() - t0 < BUILD_MS) if (this.building.next().done) this.building = null;
+    }
     while (this.live.length > 1 && this.live[0].s1 < camS - BEHIND) {
       const sec = this.live.shift();
       this.root.remove(sec.group);

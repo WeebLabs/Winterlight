@@ -118,12 +118,12 @@ function placeCamera(dt) {
   const lat = 0.22 * Math.sin(camS / 47 + 1.0);   // a slight wander across the trail
   const p = track.sample(camS, cs);
   const ex = p.x + lat * p.nx, ez = p.z + lat * p.nz;
-  const gy = track.groundH(camS, lat) + EYE;
+  const gy = track.walkH(camS, lat) + EYE;
   eyeY = eyeY === null ? gy : damp(eyeY, gy, 2.5, dt);
   if (track.rebase(ex, ez)) kit.U.uSpkShift.value.set(((track.shift.x % 256) + 256) % 256, 0, ((track.shift.z % 256) + 256) % 256);
   const sh = track.shift;
   const a = track.sample(camS + 11, ct);
-  const ly = track.groundH(camS + 11, 0) + EYE + 0.25 + (eyeY - gy);
+  const ly = track.walkH(camS + 11, 0) + EYE + 0.25 + (eyeY - gy);
   camera.position.set(ex - sh.x, eyeY, ez - sh.z);
   camera.lookAt(a.x - sh.x, ly, a.z - sh.z);
   camera.rotateY(-gaze.x * 0.12);
