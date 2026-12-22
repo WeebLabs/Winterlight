@@ -118,7 +118,7 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 - **Mist** (`src/post.js`). At a quarter of the resolution, each view ray is marched through the air, picking up the light the baker stored in the probe grids. The halo round a lit tree and the shafts of moonlight between trunks are therefore the path-traced light itself. `MIST` in `src/config.js` sets how thick it is. The scene's own fog still does the dimming with distance.
 - **Bloom** (`src/post.js`). A chain of half-size copies, blurred on the way down and up. It replaces Three's `UnrealBloomPass`, whose glows came out square.
 - **Sky** (`src/world/sky.js`). Fine stars, a faint Milky Way, drifting cloud lit by the moon, the moon, and snowy mountains above a dark treeline. A shooting star crosses now and then.
-- **Falling snow** (`src/world/snowfall.js`). Every flake reads the baked light where it is, so it turns gold near a lit tree. Now and then a branch sheds its snow.
+- **Falling snow** (`src/world/snowfall.js`). Most flakes are ragged clumps of crystals and a few are single six-armed crystals, drawn once at start-up (`src/world/flakes.js`). They turn over as they fall, with the big clumps dropping fastest, and ride a wind that gusts, stronger where the trail lies open. Each is drawn out slightly along its path, and those right by the lens are out of focus. A small dense box of flakes surrounds the camera, inside a large sparse one. Every flake reads the baked light where it is, so it turns gold near a lit tree. Now and then a branch sheds its snow.
 
 ## Files
 
@@ -135,5 +135,6 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 | `src/world/decor.js` | Bulbs, lanterns, string lights, garlands, decorated trees, ornaments and stars |
 | `src/world/kit.js` | Shared materials and shaders (trees, ground snow and trail, bulbs, haze) |
 | `src/world/sky.js` | Stars, the Milky Way, cloud, the moon, shooting stars and mountains |
+| `src/world/flakes.js` | The snowflake drawings |
 | `src/world/snowfall.js` | Falling snow, and the snow shed by branches |
 | `tools/serve.py` | The development server, with caching off |

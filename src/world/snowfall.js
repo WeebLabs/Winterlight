@@ -1,14 +1,25 @@
 import * as THREE from 'three';
 import { VOL_H, makeGIState } from '../gi.js';
+import { MOON_DIR } from '../config.js';
+import { noise2 } from '../util.js';
+import { WIND } from '../track.js';
+import { makeFlakeTexture, CELLS, CLUMPS } from './flakes.js';
 
 /*
   Falling snow, of two kinds. Both read the baked light where each flake is (the probe grids in
   gi.js), so flakes turn gold as they drift past a lit tree and silver where the moon reaches.
 
-  Snowfall: light snow in a box that travels with the camera. Each flake drifts and sways on its
-  own timing, and wraps around the box using the camera's true world position (mod the box size),
-  so flakes never jump when the scene origin is rebased. Flakes fade at the box's edges and very
-  close to the lens, where they also soften, as if out of focus.
+  Snowfall: two boxes of snow that travel with the camera, a small dense one for the flakes near
+  enough to have a shape, and a large sparse one for the specks beyond. Most flakes are ragged
+  clumps of crystals and a few are single crystals (flakes.js). Each turns over as it falls:
+  the big clumps drop fastest, and the flat crystals sway most. They ride a shared wind that
+  gusts, and slow eddies that carry neighbours along together. A flake is drawn out along its
+  path by the distance it covers while a shutter is open, and the ones right by the lens are out
+  of focus.
+
+  Flakes wrap around the box using the camera's true world position (mod the box size), so they
+  never jump when the scene origin is rebased. All their motion is made of whole numbers of
+  turns of a few slow phases, which keeps it exact however long the wallpaper runs.
 
   Powder: a cascade of loose snow shed by a branch, now and then on its own, or from a tree that
   is clicked.
@@ -33,85 +44,182 @@ const FLAKE_LIGHT = /* glsl */ `
     vec4 v0 = textureLod(tGIV0, (vec2(mod(l, uGIVolTiles.x), floor(l / uGIVolTiles.x)) + uv) / uGIVolTiles, 0.0);
     return v0.rgb * 3.0 + v0.a * uMoonL;
   }`;
-const FLAKE_FRAG = /* glsl */ `
-  varying vec3 vC;
-  varying float vSoft;
-  void main() {
-    vec2 d = gl_PointCoord * 2.0 - 1.0;
-    float r2 = dot(d, d);
-    if (r2 > 1.0) discard;
-    float a = mix(exp(-r2 * 7.0), exp(-r2 * 2.2) * (1.0 - r2), vSoft);
-    gl_FragColor = vec4(vC * a, 1.0);
-  }`;
-const FLAKE_MAT = { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending };
 const MOON_L = { value: new THREE.Vector3(0.12, 0.15, 0.22) };
+// a flake covers a little of what is behind it, and adds its own light
+const FLAKE_MAT = {
+  transparent: true, depthWrite: false, blending: THREE.CustomBlending,
+  blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+};
+let flakeTex = null;
+const flakeTexture = () => ({ value: (flakeTex ??= makeFlakeTexture()) });
+const mod = (x, n) => ((x % n) + n) % n;
 
-export class Snowfall {
-  constructor(kit, n = 7000) {
-    this.box = new THREE.Vector3(40, 20, 40);
-    const seed = new Float32Array(n * 3), size = new Float32Array(n), rate = new Float32Array(n);
+const FALL_T = 180, TURN_T = 240;   // seconds in one turn of the fall and sway phases
+const SHUTTER = 1 / 45;
+
+class FlakeBox {
+  constructor(shared, n, size, scale) {
+    this.box = new THREE.Vector3(...size);
+    const seed = new Float32Array(n * 3), a = new Float32Array(n * 4), b = new Float32Array(n * 2);
+    for (let i = 0; i < n * 3; i++) seed[i] = Math.random();
     for (let i = 0; i < n; i++) {
-      seed[i * 3] = Math.random(); seed[i * 3 + 1] = Math.random(); seed[i * 3 + 2] = Math.random();
-      size[i] = 0.011 + 0.026 * Math.random() ** 2.5;
-      rate[i] = Math.random();
+      const single = Math.random() < 0.16, big = Math.random() ** 2.6;
+      a[i * 4] = (single ? 0.011 + 0.009 * Math.random() : 0.012 + 0.03 * big) * scale;   // across, in metres
+      const v = single ? 0.38 + 0.2 * Math.random() : 0.55 + 0.35 * big + 0.2 * Math.random();   // fall speed, m/s
+      a[i * 4 + 1] = Math.max(1, Math.round((v * FALL_T) / size[1]));
+      a[i * 4 + 2] = Math.random();
+      a[i * 4 + 3] = single ? 1 : 0;
+      const cell = single ? CLUMPS + Math.floor(Math.random() * (CELLS * CELLS - CLUMPS)) : Math.floor(Math.random() * CLUMPS);
+      b[i * 2] = cell % CELLS; b[i * 2 + 1] = Math.floor(cell / CELLS);
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(seed, 3));
-    geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
-    geo.setAttribute('aRate', new THREE.BufferAttribute(rate, 1));
+    const geo = new THREE.InstancedBufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
+    geo.setIndex([0, 1, 2, 0, 2, 3]);
+    geo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seed, 3));
+    geo.setAttribute('aKind', new THREE.InstancedBufferAttribute(a, 4));
+    geo.setAttribute('aCell', new THREE.InstancedBufferAttribute(b, 2));
+    geo.instanceCount = n;
     this.uniforms = {
-      uTime: kit.U.uTime,
-      uPxScale: kit.U.uPxScale,
-      uFogDensity: kit.U.uFogDensity,
+      ...shared,
       uBox: { value: this.box },
-      uCam: { value: new THREE.Vector3() },
       uCamMod: { value: new THREE.Vector3() },
-      uMoonL: MOON_L,
-      ...giUniforms(),
+      uDrift: { value: new THREE.Vector2() },
     };
     const mat = new THREE.ShaderMaterial({
       uniforms: this.uniforms,
+      side: THREE.DoubleSide,
       vertexShader: /* glsl */ `
-        uniform float uTime, uPxScale, uFogDensity;
-        uniform vec3 uBox, uCam, uCamMod;
-        attribute float aSize, aRate;
+        #define TAU 6.2831853
+        uniform float uFall, uTurn, uGain, uPxScale, uFogDensity;
+        uniform vec3 uBox, uCam, uCamMod, uCamV, uMoonDir;
+        uniform vec2 uDrift, uWindV;
+        attribute vec3 aSeed;
+        attribute vec4 aKind;   // size, turns of the fall phase, a random number, 1 for a single crystal
+        attribute vec2 aCell;
         varying vec3 vC;
-        varying float vSoft;
+        varying vec2 vUv, vP;
+        varying float vSoft, vTiny, vA;
         ${FLAKE_LIGHT}
+        // whole turns per phase, so nothing jumps when a phase wraps
+        float turns(float lo, float hi, float r) { return floor(mix(lo, hi, r) + 0.5); }
+        // where the flake is in its box, \`ago\` seconds before now
+        vec3 where(float ago) {
+          float y = fract(aSeed.y - aKind.y * (uFall - ago / ${FALL_T.toFixed(1)}));
+          float ph = uTurn - ago / ${TURN_T.toFixed(1)}, r = aKind.z;
+          vec3 p = vec3(aSeed.x * uBox.x + uDrift.x, y * uBox.y, aSeed.z * uBox.z + uDrift.y);
+          p.xz -= uWindV * ago;
+          // eddies, shared by flakes that are near each other
+          p.x += 0.34 * sin(TAU * (aSeed.z * 2.0 + y + ph * 11.0)) + 0.16 * sin(TAU * (aSeed.x * 3.0 - y * 2.0 + ph * 19.0));
+          p.z += 0.34 * cos(TAU * (aSeed.x * 2.0 - y + ph * 13.0)) + 0.16 * sin(TAU * (aSeed.z * 3.0 + y * 2.0 - ph * 23.0));
+          p.y += 0.14 * sin(TAU * (aSeed.x * 2.0 + aSeed.z * 2.0 + ph * 17.0));
+          // its own spiral
+          float w = TAU * (ph * turns(45.0, 120.0, fract(r * 7.13)) + r), amp = mix(0.028, 0.07, aKind.w);
+          p.x += amp * cos(w); p.z += amp * sin(w); p.y += amp * 0.35 * sin(2.0 * w);
+          return p;
+        }
         void main() {
-          vec3 p = position * uBox;
-          float t = uTime;
-          p.y -= t * (0.35 + aRate * 0.45);
-          p.x += t * 0.16 + sin(t * (0.25 + aRate * 0.35) + position.z * 40.0) * 0.4;
-          p.z += cos(t * (0.21 + aRate * 0.3) + position.x * 37.0) * 0.3;
+          vec3 p = where(0.0);
           vec3 rel = mod(p - uCamMod + uBox * 0.5, uBox) - uBox * 0.5;
           vec3 wp = uCam + rel;
           vec4 mv = viewMatrix * vec4(wp, 1.0);
-          float depth = max(-mv.z, 0.05);
-          float px = aSize * uPxScale / depth;
-          float sz = max(px, 1.2);
-          float k = px / sz;
+          float depth = -mv.z, r = aKind.z;
           vec3 b = abs(rel) / uBox;
-          float edge = 1.0 - smoothstep(0.36, 0.5, max(max(b.x, b.z), b.y));
-          vSoft = smoothstep(3.2, 0.8, depth);
+          float edge = 1.0 - smoothstep(0.38, 0.5, max(max(b.x, b.z), b.y));
+          float lens = smoothstep(0.35, 0.8, depth);
+          if (depth < 0.35 || edge <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+
+          vSoft = 1.0 - smoothstep(0.7, 1.9, depth);
+          float d0 = aKind.x, blurW = d0 * (1.0 + 1.5 * vSoft);
+          float d = max(blurW, 2.6 * depth / uPxScale);          // never under a pixel or two
+          float px = d * uPxScale / depth, k = d0 / d;
+          vTiny = 1.0 - smoothstep(4.0, 8.0, px);
+
+          // turning over: a spin in its own plane, then tipped about a direction that wanders.
+          // Clumps are lumpy all round, so they narrow less than flat crystals do.
+          float s1 = TAU * (r + uTurn * turns(-60.0, 60.0, fract(r * 3.7))), s2 = TAU * (fract(r * 5.3) + uTurn * turns(-25.0, 25.0, fract(r * 9.1)));
+          float tip = cos(TAU * (fract(r * 11.7) + uTurn * turns(25.0, 75.0, fract(r * 13.3))));
+          float narrow = mix(1.0, mix(mix(0.62, 0.16, aKind.w), 1.0, abs(tip)), 1.0 - vTiny);
+          vec2 q = position.xy;
+          q = mat2(cos(s1), sin(s1), -sin(s1), cos(s1)) * q;
+          q.y *= narrow;
+          q = mat2(cos(s2), sin(s2), -sin(s2), cos(s2)) * q;
+
+          // the path across the view while the shutter is open
+          vec2 path = (mat3(viewMatrix) * (p - where(${SHUTTER.toFixed(5)}) - uCamV * ${SHUTTER.toFixed(5)})).xy;
+          float len = min(length(path), 0.06), str = len / d;
+          vec2 dir = path / max(length(path), 1e-5);
+          q += dir * dot(q, dir) * str;
+          mv.xy += q * d * 0.5;
+
+          // light from every side, and the moon shining through from behind
+          float toMoon = max(dot(normalize(wp - uCam), uMoonDir), 0.0);
+          vec3 L = flakeLight(wp) + uMoonL * 1.2 * pow(toMoon, 12.0);
+          // a facet catches the light for a moment
+          float glint = pow(abs(tip), 60.0) * (0.35 + aKind.w) * step(0.5, fract(r * 17.9));
           float fog = exp(-pow(uFogDensity * depth, 2.0));
-          vC = flakeLight(wp) * k * k * edge * smoothstep(0.5, 1.4, depth) * fog * 2.9 / (1.0 + vSoft * 7.0);
-          gl_PointSize = sz * (2.2 + vSoft * 1.9);
+          float a = k * k * edge * lens * fog / (1.0 + str);
+          vC = L * a * uGain * (1.0 + 1.6 * glint) * (1.0 + 0.5 * vTiny);
+          vA = a * 0.55;
+          vP = position.xy;
+          vUv = (aCell + 0.5 + position.xy * 0.5) / ${CELLS.toFixed(1)};
           gl_Position = projectionMatrix * mv;
         }`,
-      fragmentShader: FLAKE_FRAG,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tFlake;
+        varying vec3 vC;
+        varying vec2 vUv, vP;
+        varying float vSoft, vTiny, vA;
+        void main() {
+          vec2 t = texture2D(tFlake, vUv).rg;
+          float r2 = dot(vP, vP), a = mix(mix(t.r, t.g, vSoft), max(0.0, exp(-r2 * 3.0) * (1.0 - r2)), vTiny);
+          if (a < 0.004) discard;
+          gl_FragColor = vec4(vC * a, vA * a);
+        }`,
       ...FLAKE_MAT,
     });
-    this.points = new THREE.Points(geo, mat);
-    this.points.frustumCulled = false;
-    this.points.renderOrder = 3;
+    this.mesh = new THREE.Mesh(geo, mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 3;
   }
-  // sec is the section the camera is in: its baked light covers the whole box
-  update(camera, shift, sec) {
-    const u = this.uniforms, b = this.box, p = camera.position;
+}
+
+export class Snowfall {
+  constructor(kit) {
+    this.shared = {
+      uFall: { value: 0 }, uTurn: { value: 0 }, uGain: { value: 2.5 },
+      uPxScale: kit.U.uPxScale, uFogDensity: kit.U.uFogDensity,
+      uCam: { value: new THREE.Vector3() }, uCamV: { value: new THREE.Vector3() }, uWindV: { value: new THREE.Vector2() },
+      uMoonDir: { value: MOON_DIR }, uMoonL: MOON_L, tFlake: flakeTexture(), ...giUniforms(),
+    };
+    this.boxes = [new FlakeBox(this.shared, 4400, [20, 12, 20], 1), new FlakeBox(this.shared, 12000, [48, 24, 48], 1.15)];
+    this.object = new THREE.Group();
+    this.object.add(...this.boxes.map((b) => b.mesh));
+    this.at = new THREE.Vector3();
+    this.t = null;
+  }
+  // t is the walk's own time, which stops while it is paused; sec is the section the camera is
+  // in: its baked light covers both boxes; expo is how exposed the trail is to the wind here
+  update(t, camera, shift, sec, expo) {
+    const u = this.shared, p = camera.position, dt = this.t === null ? 0 : Math.min(0.1, Math.max(0, t - this.t));
+    this.t = t;
+    u.uFall.value = mod(t / FALL_T, 1);
+    u.uTurn.value = mod(t / TURN_T, 1);
+    // a light wind that swells and drops, stronger where the trail lies open
+    const gust = Math.max(0, 0.45 + 0.75 * noise2(t / 6.5, 3.5, 71) + 0.3 * noise2(t / 1.9, 8.5, 72));
+    this.wind = (0.14 + 0.18 * expo) + gust * (0.22 + 0.5 * expo);
+    u.uWindV.value.set(WIND[0], WIND[1]).multiplyScalar(this.wind);
+    const x = p.x + shift.x, z = p.z + shift.z, v = u.uCamV.value;
+    if (dt > 0) {
+      v.set(x - this.at.x, p.y - this.at.y, z - this.at.z).divideScalar(dt);
+      if (v.lengthSq() > 25) v.set(0, 0, 0);   // the view jumped
+    }
+    this.at.set(x, p.y, z);
     u.uCam.value.copy(p);
-    const m = (x, n) => ((x % n) + n) % n;
-    u.uCamMod.value.set(m(p.x + shift.x, b.x), m(p.y, b.y), m(p.z + shift.z, b.z));
+    for (const { box: b, uniforms: w } of this.boxes) {
+      w.uCamMod.value.set(mod(x, b.x), mod(p.y, b.y), mod(z, b.z));
+      const d = w.uDrift.value;
+      d.set(mod(d.x + WIND[0] * this.wind * dt, b.x), mod(d.y + WIND[1] * this.wind * dt, b.z));
+    }
     if (sec?.gi.baked) for (const k of GI_KEYS) u[k].value = sec.gi.uniforms[k].value;
   }
 }
@@ -130,7 +238,7 @@ export class Powder {
     this.last = -1e3;
     this.auto = 9;
     this.uniforms = {
-      uTime: { value: 0 }, uPxScale: kit.U.uPxScale, uFogDensity: kit.U.uFogDensity, uMoonL: MOON_L, ...giUniforms(),
+      uTime: { value: 0 }, uPxScale: kit.U.uPxScale, uFogDensity: kit.U.uFogDensity, uMoonL: MOON_L, tFlake: flakeTexture(), ...giUniforms(),
     };
     this.points = new THREE.Points(geo, new THREE.ShaderMaterial({
       uniforms: this.uniforms,
@@ -139,12 +247,15 @@ export class Powder {
         attribute float aBorn;
         attribute vec4 aSeed;
         varying vec3 vC;
+        varying vec4 vSpin;
         varying float vSoft;
         ${FLAKE_LIGHT}
         void main() {
           float t = uTime - aBorn - aSeed.x * 1.1;
           float life = t / ${(LIFE - 0.8).toFixed(1)};
-          vSoft = 1.0;
+          float w = 6.2831853 * aSeed.w + t * (aSeed.z - 0.5) * 3.0, cell = floor(aSeed.w * 97.0);
+          vSpin = vec4(cos(w), sin(w), mod(cell, 4.0), mod(floor(cell / 4.0), 3.0));
+          vSoft = smoothstep(0.15, 0.55, aSeed.y);   // grains are little clumps, and dust is a haze
           if (life <= 0.0 || life >= 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; vC = vec3(0.0); return; }
           // heavy grains drop, and the fine dust slows, spreads and hangs in the air
           float fine = aSeed.y, vt = mix(2.8, 0.85, fine);
@@ -160,7 +271,18 @@ export class Powder {
           gl_PointSize = sz * 2.4;
           gl_Position = projectionMatrix * mv;
         }`,
-      fragmentShader: FLAKE_FRAG,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tFlake;
+        varying vec3 vC;
+        varying vec4 vSpin;
+        varying float vSoft;
+        void main() {
+          vec2 d = gl_PointCoord * 2.0 - 1.0;
+          d = mat2(vSpin.x, vSpin.y, -vSpin.y, vSpin.x) * d;
+          if (max(abs(d.x), abs(d.y)) > 1.0) discard;
+          vec2 t = texture2D(tFlake, (vSpin.zw + 0.5 + d * 0.5) / 4.0).rg;
+          gl_FragColor = vec4(vC * mix(t.r * 1.6, t.g * 2.6, vSoft), 0.0);
+        }`,
       ...FLAKE_MAT,
     }));
     this.points.frustumCulled = false;

@@ -62,7 +62,7 @@ track.onBuilt = (sec) => {
 track.onDropped = (sec) => baker.cancel(sec);
 const snow = new Snowfall(kit);
 const powder = new Powder(kit);
-scene.add(snow.points, powder.points);
+scene.add(snow.object, powder.points);
 const post = makePost(renderer, scene, camera, kit, track);
 
 /* ---------------- size and adaptive resolution ---------------- */
@@ -281,7 +281,7 @@ function loop(now) {
   kit.U.uTime.value = simT;
   sky.userData.update(simT, dt, camera);
   const here = track.live.find((s) => camS < s.s1);
-  snow.update(camera, track.shift, here);
+  snow.update(simT, camera, track.shift, here, track.windAt(camS).expo);
   powder.update(simT, camera, track, here);
   post.render(clock);
   const job = baker.jobs[0];
@@ -303,5 +303,5 @@ function loop(now) {
 }
 
 // for debugging from the console
-window.__winter = { THREE, renderer, scene, camera, track, kit, post, baker, sky, powder, placeCamera, look: opts.look, get s() { return camS; }, set s(v) { camS = v; } };
+window.__winter = { THREE, renderer, scene, camera, track, kit, post, baker, sky, snow, powder, placeCamera, look: opts.look, get s() { return camS; }, set s(v) { camS = v; } };
 start();
