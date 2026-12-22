@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "winterlight", "runtimeExecutable": "python3", "runtimeArgs": ["tools/serve.py", "8766"], "port": 8766 }
+  ]
+}

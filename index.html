@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Winterlight</title>
+<style>
+  :root { --night: #03070f; }
+  html, body { margin: 0; height: 100%; background: var(--night); overflow: hidden; }
+  body.idle { cursor: none; }
+  canvas {
+    display: block; width: 100vw; height: 100vh;
+    opacity: 0; transition: opacity 2s ease, filter 3s ease;
+  }
+  canvas.on { opacity: 1; }
+  canvas.soft { filter: blur(12px); }
+
+  #title {
+    position: fixed; inset: 0; display: grid; place-items: center; pointer-events: auto;
+    animation: title-in 1.6s ease 0.15s both;
+  }
+  #title.gone { animation: title-out 2.4s ease both; pointer-events: none; }
+  @keyframes title-in { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes title-out { from { opacity: 1; } to { opacity: 0; } }
+  #title .card { text-align: center; color: #f3e6d2; text-shadow: 0 0 24px rgba(255, 190, 120, 0.35); }
+  #title h1 {
+    margin: 0; font: 300 clamp(40px, 7vw, 88px)/1 "Cormorant Garamond", "Iowan Old Style", Georgia, serif;
+    letter-spacing: 0.08em;
+  }
+  #title .sub {
+    margin-top: 14px; font: 400 clamp(12px, 1.4vw, 15px)/1.4 ui-sans-serif, system-ui, sans-serif;
+    letter-spacing: 0.32em; text-transform: uppercase; opacity: 0.7;
+  }
+  #title .load { width: 160px; height: 1px; margin: 26px auto 0; background: rgba(243, 230, 210, 0.15); transition: opacity 1s ease; }
+  #title .load i { display: block; width: 0; height: 100%; background: rgba(243, 230, 210, 0.7); transition: width 0.3s ease; }
+  #title.gone .load { opacity: 0; }
+  #err {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: 32em; padding: 0 16px;
+    color: #cfd8e8; font: 15px/1.5 ui-sans-serif, system-ui, sans-serif; text-align: center;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    canvas { transition: opacity 0.6s ease; }
+    #title, #title.gone { animation-duration: 0.01s; }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="title"><div class="card"><h1>Winterlight</h1><div class="sub">A walk through the winter woods</div><div class="load" role="progressbar" aria-label="Lighting the forest"><i id="title-bar"></i></div></div></div>
+<div id="err" hidden></div>
+<script>
+  // The scene is made of ES modules, which browsers will not load from file:// pages.
+  setTimeout(function () {
+    if (window.__winterStarted) return;
+    var e = document.getElementById('err');
+    e.hidden = false;
+    e.textContent = location.protocol === 'file:'
+      ? 'Winterlight needs to be served over http. In this folder run: python3 tools/serve.py, then open http://localhost:8766'
+      : 'Winterlight could not start. It needs WebGL 2 and a connection to cdn.jsdelivr.net for Three.js.';
+    var t = document.getElementById('title');
+    if (t) t.remove();
+  }, 6000);
+</script>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

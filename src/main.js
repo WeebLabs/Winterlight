@@ -1,0 +1,288 @@
+import * as THREE from 'three';
+import { makeKit } from './world/kit.js';
+import { makeSky } from './world/sky.js';
+import { Snowfall } from './world/snowfall.js';
+import { Track } from './track.js';
+import { GIBaker, makeGIState } from './gi.js';
+import { makePost } from './post.js';
+import { damp } from './util.js';
+import { COLORS, FOG_DENSITY, SPEED, EYE } from './config.js';
+
+window.__winterStarted = true;
+
+/* ---------------- options ----------------
+   ?seed=N        a different forest
+   ?villages      put village clearings (placeholders for now) between stretches of forest
+   ?s=N           start N metres along the trail
+   ?speed=N       walking speed in m/s
+   ?notitle       skip the title
+   ?freeze        hold still (for screenshots)
+*/
+const q = new URLSearchParams(location.search);
+const opts = {
+  seed: parseInt(q.get('seed'), 10) || 1224,
+  villages: q.has('villages'),
+  villageAfter: q.has('villages') ? 1 : undefined,
+  start: parseFloat(q.get('s')) || 0,
+  speed: q.has('speed') ? parseFloat(q.get('speed')) : SPEED,
+  freeze: q.has('freeze'),
+  look: (q.get('look') || '0,0').split(',').map((v) => THREE.MathUtils.degToRad(parseFloat(v) || 0)),
+};
+// ?diag messages go to the console and to window.__diag
+window.__diag = [];
+function diag(...a) {
+  const line = a.join(' ');
+  window.__diag.push(line);
+  console.log('[diag] ' + line);
+}
+const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+/* ---------------- renderer, scene, camera ---------------- */
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(COLORS.fog, FOG_DENSITY);
+const camera = new THREE.PerspectiveCamera(52, 1, 0.08, 500);
+
+const kit = makeKit();
+const sky = makeSky();
+scene.add(sky);
+
+const root = new THREE.Group();
+scene.add(root);
+const track = new Track(kit, root, opts);
+// Bake each section once the one after it exists; forget a section's bake if it is dropped.
+const baker = new GIBaker(renderer);
+track.onBuilt = (sec) => {
+  const i = track.live.indexOf(sec), prev = track.live[i - 1];
+  if (prev) baker.enqueue(prev, track.live[i - 2], sec);
+};
+track.onDropped = (sec) => baker.cancel(sec);
+const snow = new Snowfall(kit);
+scene.add(snow.points);
+const post = makePost(renderer, scene, camera);
+
+/* ---------------- size and adaptive resolution ---------------- */
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+let scale = 1;
+const SCALE_MIN = 0.5;
+const tmpV = new THREE.Vector2();
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight, pr = DPR * scale;
+  renderer.setPixelRatio(pr);
+  renderer.setSize(w, h, false);
+  post.setSize(w, h, pr);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  const bh = renderer.getDrawingBufferSize(tmpV).y;
+  const f = 1 / Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+  kit.U.uPxScale.value = (bh / 2) * f;
+  kit.U.uMinPx.value = 1.4 * pr;
+  sky.userData.uniforms.uPix.value = 2 / (bh * f);
+}
+window.addEventListener('resize', resize);
+resize();
+
+let perfAcc = 0, perfN = 0, lastDrop = -1e9, lastChange = -1e9;
+function adapt(raw, clock) {
+  if (raw > 0.25) return;            // tab switch or a hitch
+  perfAcc += raw; perfN++;
+  if (perfN < 90) return;
+  const avg = (perfAcc / perfN) * 1000;
+  perfAcc = 0; perfN = 0;
+  if (avg > 24 && scale > SCALE_MIN) {
+    scale = Math.max(SCALE_MIN, scale - (avg > 40 ? 0.15 : 0.08));
+    lastDrop = lastChange = clock; resize();
+  } else if (avg < 17.2 && scale < 1 && clock - lastDrop > 30 && clock - lastChange > 8) {
+    scale = Math.min(1, scale + 0.05);
+    lastChange = clock; resize();
+  }
+}
+
+/* ---------------- gaze: the view turns gently toward the pointer ---------------- */
+const gaze = { x: 0, y: 0, tx: 0, ty: 0 };
+window.addEventListener('pointermove', (e) => {
+  gaze.tx = (e.clientX / window.innerWidth) * 2 - 1;
+  gaze.ty = (e.clientY / window.innerHeight) * 2 - 1;
+});
+document.addEventListener('pointerleave', () => { gaze.tx = 0; gaze.ty = 0; });
+
+/* ---------------- camera rig ---------------- */
+let camS = opts.start;
+let eyeY = null;
+const cs = {}, ct = {};
+function placeCamera(dt) {
+  const lat = 0.22 * Math.sin(camS / 47 + 1.0);   // a slight wander across the trail
+  const p = track.sample(camS, cs);
+  const ex = p.x + lat * p.nx, ez = p.z + lat * p.nz;
+  const gy = track.groundH(camS, lat) + EYE;
+  eyeY = eyeY === null ? gy : damp(eyeY, gy, 2.5, dt);
+  if (track.rebase(ex, ez)) kit.U.uSpkShift.value.set(((track.shift.x % 256) + 256) % 256, 0, ((track.shift.z % 256) + 256) % 256);
+  const sh = track.shift;
+  const a = track.sample(camS + 11, ct);
+  const ly = track.groundH(camS + 11, 0) + EYE + 0.25 + (eyeY - gy);
+  camera.position.set(ex - sh.x, eyeY, ez - sh.z);
+  camera.lookAt(a.x - sh.x, ly, a.z - sh.z);
+  camera.rotateY(-gaze.x * 0.12);
+  camera.rotateX(-gaze.y * 0.05);
+  if (opts.look[0] || opts.look[1]) { camera.rotateY(opts.look[0]); camera.rotateX(opts.look[1] || 0); }
+}
+
+/* ---------------- input ---------------- */
+let paused = opts.freeze;
+window.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'f' || e.key === 'F') toggleFull();
+  else if (e.key === ' ') { paused = !paused; e.preventDefault(); }
+});
+window.addEventListener('dblclick', toggleFull);
+function toggleFull() {
+  if (document.fullscreenElement) document.exitFullscreen?.();
+  else document.documentElement.requestFullscreen?.().catch(() => {});
+}
+let idleT = null;
+window.addEventListener('pointermove', () => {
+  document.body.classList.remove('idle');
+  clearTimeout(idleT);
+  idleT = setTimeout(() => document.body.classList.add('idle'), 2500);
+});
+
+/* ---------------- title: the scene opens out of focus behind it, then sharpens ---------------- */
+const titleEl = document.getElementById('title');
+const titleOn = !!titleEl && !q.has('notitle') && !opts.freeze;
+if (titleEl && !titleOn) titleEl.remove();
+if (titleOn) canvas.classList.add('soft');
+let titleDone = !titleOn;
+function clearTitle() {
+  if (titleDone) return;
+  titleDone = true;
+  titleEl.classList.add('gone');
+  canvas.classList.remove('soft');
+  setTimeout(() => titleEl.remove(), 2600);
+}
+if (titleOn) {
+  titleEl.addEventListener('pointerdown', clearTitle);
+  window.addEventListener('keydown', clearTitle);
+}
+
+/* ---------------- start-up ----------------
+   Every shader is compiled before the first frame, in the background where the browser allows
+   it (KHR_parallel_shader_compile), while the title shows. A cold compile can take several
+   seconds, and done lazily it would freeze the page, or stall the walk the first time some kind
+   of decoration came into view. So a hidden set holding one of every kind of object goes into
+   the scene for the compile, whether or not the first sections happen to contain one.
+*/
+function warmupGroup() {
+  const g = new THREE.Group();
+  const m4 = new THREE.Matrix4(), white = new THREE.Color(1, 1, 1);
+  const inst = (geo, mat) => {
+    const im = new THREE.InstancedMesh(geo, mat, 1);
+    im.setMatrixAt(0, m4);
+    im.setColorAt(0, white);
+    return im;
+  };
+  const tv = kit.trees.forest[0], mats = kit.sectionMaterials(makeGIState());
+  g.add(inst(tv.geoHi, mats.tree), inst(tv.geoLo, mats.tree), inst(kit.trees.showy[0].geoHi, mats.treeLit), inst(kit.ornGeo, mats.orn));
+  const empty = new THREE.BufferGeometry();
+  const ground = new THREE.Mesh(empty, mats.ground);
+  g.add(ground, new THREE.Mesh(kit.starGeo, kit.starMat), new THREE.Points(empty, kit.bulbMat),
+    new THREE.Mesh(empty, kit.hazeMat), new THREE.LineSegments(empty, kit.wireMat));
+  g.traverse((o) => { o.frustumCulled = false; });
+  return g;
+}
+
+let last = performance.now(), clock = 0, simT = 0, frame = 0;
+const titleBar = document.getElementById('title-bar');
+let ready = false, startT = 0;
+// the sections in view are lit and can be shown
+function inViewBaked() {
+  return track.live.filter((s) => s.s0 < camS + 220).every((s) => s.gi.baked);
+}
+async function start() {
+  startT = performance.now();
+  track.fill(camS);
+  placeCamera(0);
+  const warm = warmupGroup();
+  for (const sec of track.live) sec.group.visible = true;   // compile against the real scene
+  scene.add(warm);
+  try {
+    // compile for the buffer the scene is really drawn into (linear, not the sRGB canvas),
+    // or every material compiles a second time on the first frame
+    renderer.setRenderTarget(post.composer.readBuffer);
+    await renderer.compileAsync(scene, camera);
+    renderer.setRenderTarget(null);
+    for (const m of baker.programs) {
+      baker.quad.material = m;
+      await renderer.compileAsync(baker.quadScene, baker.cam);
+    }
+  } catch (e) { console.warn(e); }
+  scene.remove(warm);
+  for (const sec of track.live) sec.group.visible = sec.gi.baked;
+  post.render(0);   // compiles the small bloom and output shaders, while the canvas is still hidden
+  if (q.has('diag')) diag('built and compiled in', (performance.now() - startT).toFixed(0) + ' ms');
+  last = performance.now();
+  requestAnimationFrame(bakeFirst);
+}
+// at start-up, bake the sections in view as fast as the GPU allows, then begin the walk
+function bakeFirst(now) {
+  // a few large slices a frame: about 60 ms of GPU work on a recent laptop, so the page keeps
+  // drawing and the title stays smooth (CPU time says nothing about queued GPU work)
+  for (let k = 0; k < 3 && !inViewBaked(); k++) baker.step(0, 6);
+  const total = track.live.filter((s) => s.s0 < camS + 220).length;
+  const done = track.live.filter((s) => s.s0 < camS + 220 && s.gi.baked).length;
+  if (titleBar) titleBar.style.width = ((done / total) * 100).toFixed(1) + '%';
+  if (!inViewBaked()) { requestAnimationFrame(bakeFirst); return; }
+  if (q.has('diag')) {
+    diag('first bake done in', (performance.now() - startT).toFixed(0) + ' ms');
+    window.__progsBefore = renderer.info.programs.length;
+  }
+  ready = true;
+  last = now;
+  requestAnimationFrame(loop);
+}
+
+function loop(now) {
+  const raw = Math.max(0, (now - last) / 1000);
+  last = now;
+  const dt = Math.min(raw, 0.1);
+  clock += dt;
+  if (!paused) {
+    simT += dt;
+    camS += dt * opts.speed * (reduceMotion ? 0.35 : 1);
+  }
+  gaze.x = damp(gaze.x, gaze.tx, 1.2, dt);
+  gaze.y = damp(gaze.y, gaze.ty, 1.2, dt);
+
+  placeCamera(dt);
+  track.update(camS);
+  kit.U.uLodNow.value = now / 1000;
+  for (const sec of track.live) sec.update(simT, camera);
+  kit.U.uTime.value = simT;
+  sky.userData.uniforms.uTime.value = simT;
+  sky.position.copy(camera.position);
+  snow.update(camera, track.shift);
+  post.render(clock);
+  const job = baker.jobs[0];
+  baker.step(raw, 1, !!job && job.sec.s0 < camS + 200);
+
+  frame++;
+  if (q.has('diag') && frame === 3) {
+    diag('programs compiled in the first frames:', renderer.info.programs.length - window.__progsBefore);
+  }
+  if (q.has('diag') && (frame === 1 || raw > 0.1)) {
+    diag('frame', frame, 'at', (now / 1000).toFixed(2) + ' s', 'took', (raw * 1000).toFixed(0) + ' ms', 's =', camS.toFixed(1));
+  }
+  if (frame === 3) {
+    canvas.classList.add('on');
+    if (titleOn) setTimeout(clearTitle, 3800);
+  }
+  adapt(raw, clock);
+  requestAnimationFrame(loop);
+}
+
+// for debugging from the console
+window.__winter = { THREE, renderer, scene, camera, track, kit, post, baker, placeCamera, get s() { return camS; }, set s(v) { camS = v; } };
+start();
