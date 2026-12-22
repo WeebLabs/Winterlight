@@ -8,8 +8,11 @@ import { makeFlakeTexture, CELLS, CLUMPS } from './flakes.js';
   Falling snow, of two kinds. Both read the baked light where each flake is (the probe grids in
   gi.js), so flakes turn gold as they drift past a lit tree and silver where the moon reaches.
 
-  Snowfall: two boxes of snow that travel with the camera, a small dense one for the flakes near
-  enough to have a shape, and a large sparse one for the specks beyond. Most flakes are ragged
+  Snowfall: three boxes of snow around the camera, the smaller the denser. The flakes stay where
+  they are in the world and the walk carries the camera through them. Only those within a few
+  metres are seen to stream past, so the smallest box is there for them: with too few, the
+  distant specks take over, which only seem to fall, and the snow looks like a flat layer. Specks
+  shrink and dim with distance for the same reason. Most flakes are ragged
   clumps of crystals and a few are single crystals (flakes.js). Each turns over as it falls:
   the big clumps drop fastest, and the flat crystals sway most. They ride the wind that sways
   the trees (wind.js), and slow eddies that carry neighbours along together. A flake is drawn out along its
@@ -64,7 +67,7 @@ class FlakeBox {
     for (let i = 0; i < n; i++) {
       const single = Math.random() < 0.16, big = Math.random() ** 2.6;
       a[i * 4] = (single ? 0.011 + 0.009 * Math.random() : 0.012 + 0.03 * big) * scale;   // across, in metres
-      const v = single ? 0.38 + 0.2 * Math.random() : 0.55 + 0.35 * big + 0.2 * Math.random();   // fall speed, m/s
+      const v = single ? 0.3 + 0.15 * Math.random() : 0.42 + 0.3 * big + 0.16 * Math.random();   // fall speed, m/s
       a[i * 4 + 1] = Math.max(1, Math.round((v * FALL_T) / size[1]));
       a[i * 4 + 2] = Math.random();
       a[i * 4 + 3] = single ? 1 : 0;
@@ -129,7 +132,7 @@ class FlakeBox {
 
           vSoft = 1.0 - smoothstep(0.7, 1.9, depth);
           float d0 = aKind.x, blurW = d0 * (1.0 + 1.5 * vSoft);
-          float d = max(blurW, 2.6 * depth / uPxScale);          // never under a pixel or two
+          float d = max(blurW, 2.0 * depth / uPxScale);          // never under a pixel or two
           float px = d * uPxScale / depth, k = d0 / d;
           vTiny = 1.0 - smoothstep(4.0, 8.0, px);
 
@@ -157,7 +160,7 @@ class FlakeBox {
           float glint = pow(abs(tip), 60.0) * (0.35 + aKind.w) * step(0.5, fract(r * 17.9));
           float fog = exp(-pow(uFogDensity * depth, 2.0));
           float a = k * k * edge * lens * fog / (1.0 + str);
-          vC = L * a * uGain * (1.0 + 1.6 * glint) * (1.0 + 0.5 * vTiny);
+          vC = L * a * uGain * (1.0 + 1.6 * glint) * mix(1.0, 0.62, smoothstep(5.0, 20.0, depth));
           vA = a * 0.55;
           vP = position.xy;
           vUv = (aCell + 0.5 + position.xy * 0.5) / ${CELLS.toFixed(1)};
@@ -190,14 +193,14 @@ export class Snowfall {
       uCam: { value: new THREE.Vector3() }, uCamV: { value: new THREE.Vector3() }, uWindV: { value: new THREE.Vector2() },
       uMoonDir: { value: MOON_DIR }, uMoonL: MOON_L, tFlake: flakeTexture(), ...giUniforms(),
     };
-    this.boxes = [new FlakeBox(this.shared, 4400, [20, 12, 20], 1), new FlakeBox(this.shared, 12000, [48, 24, 48], 1.15)];
+    this.boxes = [new FlakeBox(this.shared, 2200, [9, 7, 9], 0.8), new FlakeBox(this.shared, 4400, [20, 12, 20], 1), new FlakeBox(this.shared, 9000, [48, 24, 48], 1.1)];
     this.object = new THREE.Group();
     this.object.add(...this.boxes.map((b) => b.mesh));
     this.at = new THREE.Vector3();
     this.t = null;
   }
   // t is the walk's own time, which stops while it is paused; sec is the section the camera is
-  // in: its baked light covers both boxes
+  // in: its baked light covers all the boxes
   update(t, camera, shift, sec, wind) {
     const u = this.shared, p = camera.position, dt = this.t === null ? 0 : Math.min(0.1, Math.max(0, t - this.t));
     this.t = t;
