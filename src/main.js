@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { makeKit } from './world/kit.js';
 import { makeSky } from './world/sky.js';
-import { Snowfall } from './world/snowfall.js';
+import { Snowfall, Powder } from './world/snowfall.js';
 import { Track } from './track.js';
 import { GIBaker, makeGIState } from './gi.js';
 import { makePost } from './post.js';
@@ -40,8 +40,7 @@ const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').mat
 /* ---------------- renderer, scene, camera ---------------- */
 const canvas = document.getElementById('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.0;
+renderer.toneMapping = THREE.NoToneMapping;   // the last pass in post.js does it
 
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(COLORS.fog, FOG_DENSITY);
@@ -62,8 +61,9 @@ track.onBuilt = (sec) => {
 };
 track.onDropped = (sec) => baker.cancel(sec);
 const snow = new Snowfall(kit);
-scene.add(snow.points);
-const post = makePost(renderer, scene, camera);
+const powder = new Powder(kit);
+scene.add(snow.points, powder.points);
+const post = makePost(renderer, scene, camera, kit, track);
 
 /* ---------------- size and adaptive resolution ---------------- */
 const DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -131,6 +131,17 @@ function placeCamera(dt) {
   if (opts.look[0] || opts.look[1]) { camera.rotateY(opts.look[0]); camera.rotateX(opts.look[1] || 0); }
 }
 
+/* ---------------- clicks: a tree sheds its snow, the open sky gives a shooting star ---------------- */
+const caster = new THREE.Raycaster(), ptr = new THREE.Vector2();
+canvas.addEventListener('pointerup', (e) => {
+  if (!ready || e.button) return;
+  ptr.set((e.clientX / window.innerWidth) * 2 - 1, 1 - (e.clientY / window.innerHeight) * 2);
+  caster.setFromCamera(ptr, camera);
+  const hit = powder.pick(track, caster.ray);
+  if (hit) powder.shed(hit.sec, hit.it, hit.u, camera);
+  else if (caster.ray.direction.y > 0.12) sky.userData.shoot(caster.ray.direction.clone());
+});
+
 /* ---------------- input ---------------- */
 let paused = opts.freeze;
 window.addEventListener('keydown', (e) => {
@@ -185,7 +196,8 @@ function warmupGroup() {
     return im;
   };
   const tv = kit.trees.forest[0], mats = kit.sectionMaterials(makeGIState());
-  g.add(inst(tv.geoHi, mats.tree), inst(tv.geoLo, mats.tree), inst(kit.trees.showy[0].geoHi, mats.treeLit), inst(kit.ornGeo, mats.orn));
+  g.add(inst(tv.geoHi, mats.tree), inst(tv.geoLo, mats.tree), inst(kit.trees.showy[0].geoHi, mats.treeLit), inst(kit.ornGeo, mats.orn), inst(kit.flora.shrub[0], mats.flora));
+  g.add(new THREE.Mesh(kit.flora.lantern.glass, kit.glassMat));
   const empty = new THREE.BufferGeometry();
   const ground = new THREE.Mesh(empty, mats.ground);
   g.add(ground, new THREE.Mesh(kit.starGeo, kit.starMat), new THREE.Points(empty, kit.bulbMat),
@@ -203,6 +215,7 @@ function inViewBaked() {
 }
 async function start() {
   startT = performance.now();
+  track.camS = camS;
   track.fill(camS);
   placeCamera(0);
   const warm = warmupGroup();
@@ -211,12 +224,16 @@ async function start() {
   try {
     // compile for the buffer the scene is really drawn into (linear, not the sRGB canvas),
     // or every material compiles a second time on the first frame
-    renderer.setRenderTarget(post.composer.readBuffer);
+    renderer.setRenderTarget(post.sceneRT);
     await renderer.compileAsync(scene, camera);
     renderer.setRenderTarget(null);
     for (const m of baker.programs) {
       baker.quad.material = m;
       await renderer.compileAsync(baker.quadScene, baker.cam);
+    }
+    for (const m of post.programs) {
+      post.quad.material = m;
+      await renderer.compileAsync(post.quadScene, post.quadCam);
     }
   } catch (e) { console.warn(e); }
   scene.remove(warm);
@@ -257,13 +274,15 @@ function loop(now) {
   gaze.y = damp(gaze.y, gaze.ty, 1.2, dt);
 
   placeCamera(dt);
+  track.camS = camS;
   track.update(camS);
   kit.U.uLodNow.value = now / 1000;
   for (const sec of track.live) sec.update(simT, camera);
   kit.U.uTime.value = simT;
-  sky.userData.uniforms.uTime.value = simT;
-  sky.position.copy(camera.position);
-  snow.update(camera, track.shift);
+  sky.userData.update(simT, dt, camera);
+  const here = track.live.find((s) => camS < s.s1);
+  snow.update(camera, track.shift, here);
+  powder.update(simT, camera, track, here);
   post.render(clock);
   const job = baker.jobs[0];
   baker.step(raw, 1, !!job && job.sec.s0 < camS + 200);
@@ -284,5 +303,5 @@ function loop(now) {
 }
 
 // for debugging from the console
-window.__winter = { THREE, renderer, scene, camera, track, kit, post, baker, placeCamera, get s() { return camS; }, set s(v) { camS = v; } };
+window.__winter = { THREE, renderer, scene, camera, track, kit, post, baker, sky, powder, placeCamera, look: opts.look, get s() { return camS; }, set s(v) { camS = v; } };
 start();

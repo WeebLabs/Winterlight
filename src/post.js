@@ -1,59 +1,335 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { VOL_H } from './gi.js';
+import { COLORS, FOG_DENSITY, MOON_DIR, MIST } from './config.js';
 
 /*
-  Render passes: the scene in HDR with 4x MSAA, bloom for the bulbs, then ACES tone mapping
-  and sRGB output, then a last pass for vignette and a whisper of film grain (which also hides
-  banding in the dark gradients).
-*/
-const GradeShader = {
-  uniforms: {
-    tDiffuse: { value: null },
-    uTime: { value: 0 },
-    uAspect: { value: 1 },
-    uVignette: { value: 0.42 },
-    uGrain: { value: 0.012 },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform float uTime, uAspect, uVignette, uGrain;
-    varying vec2 vUv;
-    void main() {
-      vec3 c = texture2D(tDiffuse, vUv).rgb;
-      vec2 d = vUv - 0.5; d.x *= uAspect;
-      c *= 1.0 - uVignette * smoothstep(0.3, 1.0, length(d));
-      float n = fract(sin(dot(gl_FragCoord.xy + fract(uTime * 7.13) * vec2(91.7, 37.3), vec2(12.9898, 78.233))) * 43758.5453);
-      c += (n - 0.5) * uGrain;
-      gl_FragColor = vec4(c, 1.0);
-    }`,
-};
+  Everything after the scene is drawn, in four steps:
 
-export function makePost(renderer, scene, camera) {
-  const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
-  const composer = new EffectComposer(renderer, rt);
-  composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.8, 0.55, 0.85);
-  composer.addPass(bloom);
-  composer.addPass(new OutputPass());
-  const grade = new ShaderPass(GradeShader);
-  composer.addPass(grade);
+  1. The scene, in HDR with 4x MSAA, keeping its depth.
+  2. Mist, at a quarter of the resolution. Each view ray is marched through the air as far as
+     the surface it hits, and at every step it picks up the light the baker found there (the
+     probe grids in gi.js): the glow of nearby bulbs, the blue of the sky, and the moon where
+     the trees let it through. So the halo round a lit tree and the shafts of moonlight between
+     trunks are the path-traced light itself, seen in the air. The scene's own fog does the
+     dimming with distance; this pass only adds light.
+  3. Bloom: a chain of half-size copies, blurred on the way down and again on the way up,
+     which gives round, smooth glows of every width.
+  4. One final pass puts these together, tone maps (ACES), grades and dithers.
+*/
+
+const VERT = /* glsl */ `
+in vec3 position;
+out vec2 vUv;
+void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+
+const VOL_FRAG = /* glsl */ `
+precision highp float;
+precision highp sampler2D;
+precision highp sampler3D;
+in vec2 vUv;
+out vec4 o0;
+uniform sampler2D tDepth, tGITop, tGIV0;
+uniform sampler3D tNoise;
+uniform mat4 uInvProj, uCamW;
+uniform vec3 uCam, uGIOrigin, uGIVolDim, uMoonDirW, uMoonE, uShift;
+uniform vec4 uGIBox;
+uniform vec2 uGIVolTiles;
+uniform float uGILmLen, uTime, uFogD, uMist, uGround;
+const float MAXD = 105.0;
+void main() {
+  float z = texture(tDepth, vUv).r;
+  vec4 vp = uInvProj * vec4(vUv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0);
+  vec3 v = vp.xyz / vp.w;
+  float dist = length(v);
+  vec3 d = mat3(uCamW) * (v / dist);
+  o0 = vec4(0.0, 0.0, 0.0, min(dist, 400.0));
+  // the stretch of the ray inside this section's box
+  vec2 org = uCam.xz - uGIOrigin.xz - uGIBox.xy;
+  vec2 inv = 1.0 / (abs(d.xz) + 1e-6) * mix(vec2(-1.0), vec2(1.0), step(0.0, d.xz));
+  vec2 a = -org * inv, b = (uGIBox.zw - org) * inv;
+  float t0 = max(max(min(a.x, b.x), min(a.y, b.y)), 0.3);
+  float t1 = min(min(max(a.x, b.x), max(a.y, b.y)), min(dist, MAXD));
+  if (d.y > 0.0) t1 = min(t1, 24.0 / d.y);
+  if (t1 <= t0) return;
+  float n = clamp(ceil((t1 - t0) / 1.6), 4.0, 36.0), dt = (t1 - t0) / n;
+  float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float jl = fract(jit * 7.0 + 0.37);
+  float cm = dot(d, uMoonDirW);
+  float g = 0.55, ph = (1.0 - g * g) / (12.566 * pow(1.0 + g * g - 2.0 * g * cm, 1.5));
+  vec3 sum = vec3(0.0);
+  for (float i = 0.0; i < 36.0; i++) {
+    if (i >= n) break;
+    float t = t0 + (i + jit) * dt;
+    vec3 p = uCam + d * t;
+    vec2 uv = (p.xz - uGIOrigin.xz - uGIBox.xy) / uGIBox.zw;
+    vec4 tp = textureLod(tGITop, uv, 0.0);
+    if (tp.w < 0.99 || tp.y < 0.0 || tp.y >= uGILmLen) continue;   // another section's stretch of air
+    float h = p.y - tp.x;
+    if (h < 0.0 || h > ${(VOL_H * 1.15).toFixed(1)}) continue;
+    // thin haze everywhere, and a low, slowly drifting mist over the snow
+    vec3 q = p + uShift;
+    float n1 = textureLod(tNoise, vec3(q.xz + vec2(uTime * 0.35, uTime * 0.2), h * 2.0 + uTime * 0.12).xzy / 64.0, 0.0).r;
+    float n2 = textureLod(tNoise, vec3(q.xz + vec2(uTime * 0.6, uTime * 0.1), h * 2.0 - uTime * 0.1).xzy / 16.0, 0.0).r;
+    float lump = smoothstep(0.38, 0.72, n1 * 0.65 + n2 * 0.35);
+    float sig = uMist * (exp(-h / 9.0) * (0.55 + 0.9 * lump) + uGround * lump * exp(-h / 0.9));
+    float l = clamp(h / ${VOL_H.toFixed(1)} * uGIVolDim.z - 0.5, 0.0, uGIVolDim.z - 1.0);
+    float ly = min(floor(l + jl), uGIVolDim.z - 1.0);
+    vec2 c = clamp(uv, 0.5 / uGIVolDim.xy, 1.0 - 0.5 / uGIVolDim.xy);
+    vec4 v0 = textureLod(tGIV0, (vec2(mod(ly, uGIVolTiles.x), floor(ly / uGIVolTiles.x)) + c) / uGIVolTiles, 0.0);
+    float fog = uFogD * t;
+    sum += sig * (v0.rgb + v0.a * uMoonE * ph) * exp(-fog * fog) * dt * smoothstep(MAXD, MAXD * 0.7, t);
+  }
+  o0.rgb = sum;
+}`;
+
+// smooths the march's grain, without smearing light across the edge of a tree
+const BLUR_FRAG = /* glsl */ `
+precision highp float;
+in vec2 vUv;
+out vec4 o0;
+uniform sampler2D tSrc;
+uniform vec2 uPx;
+void main() {
+  vec4 c = texture(tSrc, vUv);
+  vec3 s = vec3(0.0); float w = 0.0;
+  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+    vec4 t = texture(tSrc, vUv + vec2(x, y) * uPx);
+    float k = exp(-float(x * x + y * y) * 0.16) / (0.02 + abs(t.a - c.a) / (c.a + 1.0));
+    s += t.rgb * k; w += k;
+  }
+  o0 = vec4(s / w, c.a);
+}`;
+
+const VOL_AT = /* glsl */ `
+uniform sampler2D tVol, tDepth;
+uniform vec2 uVolPx;
+uniform vec2 uProjZ;      // turns depth into distance along the view axis
+uniform vec2 uTan;
+vec3 volAt(vec2 uv) {
+  float z = texture(tDepth, uv).r * 2.0 - 1.0;
+  float vz = uProjZ.y / (z + uProjZ.x);
+  float dist = min(vz * length(vec3((uv * 2.0 - 1.0) * uTan, 1.0)), 400.0);
+  vec2 g = uv / uVolPx - 0.5, i = floor(g), f = g - i;
+  vec3 s = vec3(0.0); float w = 0.0;
+  for (int k = 0; k < 4; k++) {
+    vec2 o = vec2(k & 1, k >> 1);
+    vec4 t = texture(tVol, (i + o + 0.5) * uVolPx);
+    vec2 b = mix(1.0 - f, f, o);
+    float q = (b.x * b.y + 1e-3) / (0.02 + abs(t.a - dist) / (dist + 1.0));
+    s += t.rgb * q; w += q;
+  }
+  return s / w;
+}`;
+
+// the first half-size copy: weighted against single hot pixels, so small bulbs do not shimmer
+const FIRST_FRAG = /* glsl */ `
+precision highp float;
+in vec2 vUv;
+out vec4 o0;
+uniform sampler2D tSrc;
+uniform vec2 uPx;
+uniform float uKnee;
+void main() {
+  vec3 s = vec3(0.0); float w = 0.0;
+  for (int k = 0; k < 9; k++) {
+    vec2 o = vec2(k % 3 - 1, k / 3 - 1);
+    vec3 c = min(texture(tSrc, vUv + o * uPx * 1.35).rgb, vec3(40.0));
+    float m = max(c.r, max(c.g, c.b));
+    c *= smoothstep(uKnee * 0.35, uKnee * 1.7, m);
+    float q = (o.x == 0.0 ? 2.0 : 1.0) * (o.y == 0.0 ? 2.0 : 1.0) / (1.0 + 0.12 * m);
+    s += c * q; w += q;
+  }
+  o0 = vec4(s / w, 1.0);
+}`;
+const DOWN_FRAG = /* glsl */ `
+precision highp float;
+in vec2 vUv;
+out vec4 o0;
+uniform sampler2D tSrc;
+uniform vec2 uPx;
+vec3 S(float x, float y) { return texture(tSrc, vUv + vec2(x, y) * uPx).rgb; }
+void main() {
+  vec3 c = S(0.0, 0.0) * 0.125;
+  c += (S(-1.0, -1.0) + S(1.0, -1.0) + S(-1.0, 1.0) + S(1.0, 1.0)) * 0.125;
+  c += (S(-2.0, 0.0) + S(2.0, 0.0) + S(0.0, -2.0) + S(0.0, 2.0)) * 0.0625;
+  c += (S(-2.0, -2.0) + S(2.0, -2.0) + S(-2.0, 2.0) + S(2.0, 2.0)) * 0.03125;
+  o0 = vec4(c, 1.0);
+}`;
+const UP_FRAG = /* glsl */ `
+precision highp float;
+in vec2 vUv;
+out vec4 o0;
+uniform sampler2D tSrc;
+uniform vec2 uPx;
+uniform float uGain;
+void main() {
+  vec3 s = vec3(0.0);
+  for (int k = 0; k < 9; k++) {
+    vec2 o = vec2(k % 3 - 1, k / 3 - 1);
+    s += texture(tSrc, vUv + o * uPx).rgb * (o.x == 0.0 ? 2.0 : 1.0) * (o.y == 0.0 ? 2.0 : 1.0);
+  }
+  o0 = vec4(s / 16.0 * uGain, 1.0);
+}`;
+
+const FINAL_FRAG = /* glsl */ `
+precision highp float;
+in vec2 vUv;
+out vec4 o0;
+uniform sampler2D tScene, tBloom;
+uniform vec2 uBloomPx;
+uniform float uTime, uAspect, uExposure, uBloom;
+${VOL_AT}
+vec3 aces(vec3 c) {   // Stephen Hill's fit
+  c = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777) * c;
+  c = (c * (c + 0.0245786) - 0.000090537) / (c * (0.983729 * c + 0.4329510) + 0.238081);
+  return clamp(mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602) * c, 0.0, 1.0);
+}
+void main() {
+  vec3 c = texture(tScene, vUv).rgb + volAt(vUv);
+  vec3 b = vec3(0.0);
+  for (int k = 0; k < 4; k++) b += texture(tBloom, vUv + (vec2(k & 1, k >> 1) - 0.5) * uBloomPx).rgb * 0.25;
+  c += b * uBloom;
+  vec2 d = vUv - 0.5; d.x *= uAspect;
+  c *= 1.0 - 0.5 * smoothstep(0.35, 1.15, length(d));
+  c = aces(c * uExposure);
+  // a touch more colour in the lights, and lifted, faintly blue shadows
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = mix(vec3(l), c, 1.04);
+  c = max(c, 0.0) + vec3(0.0008, 0.0014, 0.0030) * (1.0 - l);
+  c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+  float n = fract(sin(dot(gl_FragCoord.xy + fract(uTime * 7.13) * vec2(91.7, 37.3), vec2(12.9898, 78.233))) * 43758.5453);
+  c += (n - 0.5) * 0.014;   // grain, which also hides banding in the dark gradients
+  o0 = vec4(c, 1.0);
+}`;
+
+// A block of smooth noise that repeats in every direction, for the drifting mist.
+function noise3D(n = 32) {
+  const h = new Float32Array(n * n * n);
+  let s = 12345;
+  const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
+  for (const [cells, amp] of [[4, 0.55], [8, 0.3], [16, 0.15]]) {
+    const g = Float32Array.from({ length: cells ** 3 }, rnd), k = cells / n;
+    const at = (x, y, z) => g[((z % cells) * cells + (y % cells)) * cells + (x % cells)];
+    const sm = (t) => t * t * (3 - 2 * t);
+    for (let z = 0, i = 0; z < n; z++) for (let y = 0; y < n; y++) for (let x = 0; x < n; x++, i++) {
+      const X = Math.floor(x * k), Y = Math.floor(y * k), Z = Math.floor(z * k);
+      const u = sm(x * k - X), v = sm(y * k - Y), w = sm(z * k - Z);
+      const l = (a, b, t) => a + (b - a) * t;
+      h[i] += amp * l(
+        l(l(at(X, Y, Z), at(X + 1, Y, Z), u), l(at(X, Y + 1, Z), at(X + 1, Y + 1, Z), u), v),
+        l(l(at(X, Y, Z + 1), at(X + 1, Y, Z + 1), u), l(at(X, Y + 1, Z + 1), at(X + 1, Y + 1, Z + 1), u), v), w);
+    }
+  }
+  const t = new THREE.Data3DTexture(Uint8Array.from(h, (v) => Math.max(0, Math.min(255, v * 255))), n, n, n);
+  t.format = THREE.RedFormat;
+  t.minFilter = t.magFilter = THREE.LinearFilter;
+  t.wrapS = t.wrapT = t.wrapR = THREE.RepeatWrapping;
+  t.unpackAlignment = 1;
+  t.needsUpdate = true;
+  return t;
+}
+
+const BLOOM_LEVELS = 7;
+const VOL_DIV = 4;
+
+export function makePost(renderer, scene, camera, kit, track) {
+  const hdr = (o = {}) => new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false, ...o });
+  const depth = new THREE.DepthTexture(4, 4, THREE.UnsignedIntType);
+  const sceneRT = hdr({ samples: 4, depthBuffer: true, depthTexture: depth });
+  const vol = hdr(), volB = hdr();
+  const chain = Array.from({ length: BLOOM_LEVELS }, () => hdr());
+  const mat = (frag, uniforms, o = {}) => new THREE.RawShaderMaterial({
+    glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: frag, uniforms,
+    depthTest: false, depthWrite: false, ...o,
+  });
+  const v2 = () => ({ value: new THREE.Vector2() });
+  const GI_KEYS = ['tGITop', 'tGIV0', 'uGIBox', 'uGIOrigin', 'uGIVolDim', 'uGIVolTiles', 'uGILmLen', 'uMoonDirW', 'uMoonE'];
+  const mVol = mat(VOL_FRAG, {
+    tDepth: { value: depth }, tNoise: { value: noise3D() }, uInvProj: { value: camera.projectionMatrixInverse },
+    uCamW: { value: camera.matrixWorld }, uCam: { value: camera.position }, uShift: kit.U.uSpkShift,
+    uTime: kit.U.uTime, uFogD: { value: FOG_DENSITY }, uMist: { value: MIST.density }, uGround: { value: MIST.ground },
+    ...Object.fromEntries(GI_KEYS.map((k) => [k, { value: null }])),
+  }, {
+    // sections add up; alpha keeps the distance to the surface
+    blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+    blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.ZeroFactor,
+  });
+  const mBlur = mat(BLUR_FRAG, { tSrc: { value: vol.texture }, uPx: v2() });
+  const volU = { tVol: { value: volB.texture }, tDepth: { value: depth }, uVolPx: v2(), uProjZ: v2(), uTan: v2() };
+  const mFirst = mat(FIRST_FRAG, { tSrc: { value: sceneRT.texture }, uPx: v2(), uKnee: { value: 0.75 } });
+  const mDown = mat(DOWN_FRAG, { tSrc: { value: null }, uPx: v2() });
+  const mUp = mat(UP_FRAG, { tSrc: { value: null }, uPx: v2(), uGain: { value: 1 } }, {
+    blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+  });
+  const mFinal = mat(FINAL_FRAG, {
+    tScene: { value: sceneRT.texture }, tBloom: { value: chain[0].texture }, uBloomPx: v2(), ...volU,
+    uTime: { value: 0 }, uAspect: { value: 1 }, uExposure: { value: 1.2 }, uBloom: { value: 0.16 },
+  });
+
+  const tri = new THREE.BufferGeometry();
+  tri.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+  const quad = new THREE.Mesh(tri, null), qs = new THREE.Scene(), qc = new THREE.Camera();
+  quad.frustumCulled = false;
+  qs.add(quad);
+  const draw = (m, target) => { quad.material = m; renderer.setRenderTarget(target); renderer.render(qs, qc); };
+  const black = new THREE.Color(0), old = new THREE.Color();
+
   return {
-    composer, bloom, grade,
+    sceneRT, uniforms: { mist: mVol.uniforms, final: mFinal.uniforms, first: mFirst.uniforms },
+    programs: [mVol, mBlur, mFirst, mDown, mUp, mFinal], quadScene: qs, quad, quadCam: qc,
     setSize(w, h, pr) {
-      composer.setPixelRatio(pr);
-      composer.setSize(w, h);
-      grade.uniforms.uAspect.value = w / h;
+      const W = Math.max(8, Math.floor(w * pr)), H = Math.max(8, Math.floor(h * pr));
+      sceneRT.setSize(W, H);
+      const vw = Math.ceil(W / VOL_DIV), vh = Math.ceil(H / VOL_DIV);
+      vol.setSize(vw, vh); volB.setSize(vw, vh);
+      mBlur.uniforms.uPx.value.set(1 / vw, 1 / vh);
+      volU.uVolPx.value.set(1 / vw, 1 / vh);
+      mFirst.uniforms.uPx.value.set(1 / W, 1 / H);
+      let bw = W, bh = H;
+      for (const t of chain) { bw = Math.max(1, bw >> 1); bh = Math.max(1, bh >> 1); t.setSize(bw, bh); }
+      mFinal.uniforms.uBloomPx.value.set(1 / chain[0].width, 1 / chain[0].height);
+      mFinal.uniforms.uAspect.value = w / h;
     },
     render(t) {
-      grade.uniforms.uTime.value = t;
-      composer.render();
+      const auto = renderer.autoClear;
+      renderer.autoClear = true;
+      renderer.setRenderTarget(sceneRT);
+      renderer.render(scene, camera);
+      renderer.autoClear = false;
+
+      /* mist: one pass for each lit section near enough to matter */
+      const e = camera.projectionMatrix.elements;
+      volU.uProjZ.value.set(e[10], e[14]);
+      volU.uTan.value.set(1 / e[0], 1 / e[5]);
+      renderer.setRenderTarget(vol);
+      renderer.getClearColor(old);
+      const oa = renderer.getClearAlpha();
+      renderer.setClearColor(black, 400);
+      renderer.clear(true, false, false);
+      renderer.setClearColor(old, oa);
+      for (const sec of track.live) {
+        if (!sec.gi.baked || !sec.group.visible) continue;
+        if (sec.s0 > track.camS + 115 || sec.s1 < track.camS - 30) continue;
+        for (const k of GI_KEYS) mVol.uniforms[k].value = sec.gi.uniforms[k].value;
+        draw(mVol, vol);
+      }
+      draw(mBlur, volB);
+
+      /* bloom */
+      draw(mFirst, chain[0]);
+      for (let i = 1; i < BLOOM_LEVELS; i++) {
+        mDown.uniforms.tSrc.value = chain[i - 1].texture;
+        mDown.uniforms.uPx.value.set(1 / chain[i - 1].width, 1 / chain[i - 1].height);
+        draw(mDown, chain[i]);
+      }
+      for (let i = BLOOM_LEVELS - 1; i > 0; i--) {
+        mUp.uniforms.tSrc.value = chain[i].texture;
+        mUp.uniforms.uPx.value.set(1 / chain[i].width, 1 / chain[i].height);
+        draw(mUp, chain[i - 1]);
+      }
+      mFinal.uniforms.uTime.value = t;
+      draw(mFinal, null);
+      renderer.autoClear = auto;
     },
   };
 }

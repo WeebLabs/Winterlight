@@ -43,9 +43,9 @@ const PASSES = 3;
 const SLICE_SPP = 2, LM_SLICES = 16, VOL_SLICES = 12, BULB_SLICES = 4;
 const SLICE_FRAGS = 90000;   // pixels per draw at speed 1
 const MAX_EMIT = 256;
-const BULB_I = 0.18;                      // intensity of one bulb, as seen by the bake
-export const SKY_L = COLORS.hemiSky.clone().multiplyScalar(0.175);   // sky radiance
-export const MOON_E = COLORS.moon.clone();                          // moon irradiance
+const BULB_I = 0.26;                      // intensity of one bulb, as seen by the bake
+export const SKY_L = COLORS.hemiSky.clone().multiplyScalar(0.42);   // sky radiance
+export const MOON_E = COLORS.moon.clone().multiplyScalar(1.25);         // moon irradiance
 
 const VERT = /* glsl */ `
 in vec3 position;

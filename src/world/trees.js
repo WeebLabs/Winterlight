@@ -163,7 +163,7 @@ export function makeNeedleTexture() {
 }
 
 /* ---- geometry accumulation ---- */
-class Parts {
+export class Parts {
   constructor() { this.p = []; this.n = []; this.c = []; this.uv = []; this.f = []; this.i = []; }
   get count() { return this.p.length / 3; }
   vert(v, n, c, u, w, dust, kind) {
@@ -284,7 +284,7 @@ export class FirVariant {
           tip: 1.0 + r() * 0.1,
           shade: 0.8 + 0.45 * r(),
           roll: (r() - 0.5) * 0.35,
-          dust: t.snow * (0.55 + 0.45 * r()),
+          dust: 0.35 + 0.65 * t.snow * (0.55 + 0.45 * r()),
           clumps: [],
         };
         if (t.snow > 0.05) {
@@ -307,7 +307,7 @@ export class FirVariant {
           th: th + spacing * (0.42 + 0.16 * r()),
           reach: br.reach * (0.7 + 0.15 * r()),
           roll: (r() - 0.5) * 0.5,
-          dust: t.snow * 0.3 * r(),
+          dust: 0.15 + t.snow * 0.4 * r(),
         };
         list.push(br);
       }
@@ -418,10 +418,25 @@ export class FirVariant {
       }
     });
 
+    // the leader: a few short, upright sprays that close the crown to a point
+    col.copy(COLORS.needle);
+    for (let k = 0; k < 3; k++) {
+      const th = (k / 3) * Math.PI + 0.4, cs = Math.cos(th), sn = Math.sin(th), start = cards.count;
+      for (let i = 0; i <= 2; i++) {
+        const f = i / 2, hw = 0.017 * (1 - f * 0.82);
+        for (let j = 0; j < 2; j++) {
+          const x = j * 2 - 1;
+          v.set(cs * x * hw, 0.90 + 0.095 * f, sn * x * hw);
+          cards.vert(v, n.set(cs * x * 0.5, 0.7, sn * x * 0.5).normalize(), col, f, j, 0.9, 0);
+        }
+      }
+      cards.grid(start, 3, 2);
+    }
+
     const parts = [cards.geometry(false), snow.geometry(false), plain.geometry(true)];
     // trunk and leader
-    const trunk = new THREE.CylinderGeometry(0.012, 0.022, 0.92, 7, 1, true).translate(0, 0.46, 0);
-    const spire = new THREE.ConeGeometry(0.014, 0.1, 6, 1, true).translate(0, 0.97, 0);
+    const trunk = new THREE.CylinderGeometry(0.004, 0.022, 0.92, 7, 1, true).translate(0, 0.46, 0);
+    const spire = new THREE.ConeGeometry(0.004, 0.07, 6, 1, true).translate(0, 0.945, 0);
     for (const [g, c] of [[trunk, COLORS.bark], [spire, COLORS.needleRim]]) {
       g.deleteAttribute('uv');
       const cnt = g.attributes.position.count;

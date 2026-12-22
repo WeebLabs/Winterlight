@@ -91,6 +91,14 @@ export class ForestSection extends Section {
       }
     }
 
+    /* ---- a lantern on a post beside the trail ---- */
+    for (let k = 0; k < 2; k++) {
+      const s = this.s0 + 12 + (k + r()) * (this.length - 24) / 2, st = T.styleAt(s);
+      if (r() > (k ? 0.35 : 0.6) * st.decor) continue;
+      decor.lantern(s, (r() < 0.5 ? -1 : 1) * (st.trailHalf + 0.75 + r() * 0.4));
+    }
+
+    this.scatterFlora(items);
     this.items = items;
     this.addTrees(items);
     decor.finish();

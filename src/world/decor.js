@@ -11,7 +11,7 @@ import { COLORS, BULB_INTENSITY } from '../config.js';
   light the snow and branches around them, with soft shadows and bounce light.
 */
 
-const ORN_COLORS = ['#a3121c', '#a3121c', '#c58a2a', '#8c1020', '#d8d2c8'].map((h) => new THREE.Color(h));
+const ORN_COLORS = ['#d4202c', '#d4202c', '#e0a540', '#b01830', '#e8e2d8'].map((h) => new THREE.Color(h));
 const tmp = new THREE.Vector3();
 
 export class Decor {
@@ -25,7 +25,7 @@ export class Decor {
     this.stars = [];
   }
 
-  bulb(p, k = 1, size = 0.045) {
+  bulb(p, k = 1, size = 0.05) {
     const r = this.r, w = COLORS.warm, i = BULB_INTENSITY * k * (0.85 + 0.3 * r());
     this.bp.push(p.x, p.y, p.z);
     this.bc.push(w.r * i, w.g * i * (0.97 + 0.06 * r()), w.b * i);
@@ -74,6 +74,23 @@ export class Decor {
     return mid;
   }
 
+  // a lantern on a post at (s, lat), its arm reaching toward the trail
+  lantern(s, lat) {
+    const sec = this.sec, T = sec.track, L = sec.kit.flora.lantern;
+    const w = T.worldAt(s, lat), c = T.sample(s), g = Math.sign(lat);
+    const m = new THREE.Matrix4().compose(new THREE.Vector3(w.x - sec.ox, w.y, w.z - sec.oz),
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(g * c.nz, -g * c.nx) + (this.r() - 0.5) * 0.3), new THREE.Vector3(1, 1, 1));
+    const post = new THREE.InstancedMesh(L.post, sec.mats.flora, 1);
+    post.setMatrixAt(0, m);
+    post.setColorAt(0, new THREE.Color(1, 0, 0));
+    const glass = new THREE.Mesh(L.glass, sec.kit.glassMat);
+    glass.applyMatrix4(m);
+    sec.group.add(post, glass);
+    const f = L.flame.clone().applyMatrix4(m);
+    this.bulb(f, 7, 0.07);
+    this.glow(f, 1.1, 0.03);
+  }
+
   // a loose spiral of lights wound up a tree
   garland(item) {
     const r = this.r, v = item.v;
@@ -103,13 +120,14 @@ export class Decor {
         v.surface(t, r() * TAU, 0.55 + 0.45 * Math.sqrt(r()), true, p).applyMatrix4(m);
         this.bulb(this.nudge(p, item, 0.03, 0.03), 1.0);
       }
-      const no = Math.round(circ * 0.45);
+      const no = Math.round(circ * 0.6);
       for (let i = 0; i < no; i++) {
         v.surface(t, r() * TAU, 0.96, false, p);
         p.y -= t.thick * 0.8;
         p.applyMatrix4(m);
         this.nudge(p, item, 0.04, 0);
-        this.orn.push({ p: p.clone(), s: 0.05 + r() * 0.035, c: ORN_COLORS[Math.floor(r() * ORN_COLORS.length)] });
+        if (this.orn.some((o) => o.p.distanceToSquared(p) < 0.09)) continue;   // no bunching
+        this.orn.push({ p: p.clone(), s: 0.055 + r() * 0.035, c: ORN_COLORS[Math.floor(r() * ORN_COLORS.length)] });
       }
     }
     const top = new THREE.Vector3(0, 1.02, 0).applyMatrix4(m);
