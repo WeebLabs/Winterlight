@@ -141,7 +141,11 @@ The snow is modelled on photographs of real trails and on how wind moves snow. S
 
 **Around things** (`Section.driftAround`). Conifers have a hollow around the trunk and a lumpy ring where the branches shed snow. Boulders, shrubs and posts gather a mound and trail a tapering tail downwind, with a hollow scoured in front of the solid ones. All of it is stronger where the wind is.
 
-**Fine detail** (the ground shader in `src/world/kit.js`). People tread in each other's steps, so the boot prints run in two beaten paths, one for each way, with fresh prints over old ones. The snow between them is packed smooth. Some stretches have a sled's runners, or a child's prints wandering from side to side. Crumbs and grain cover it all. It is a height field that bends the normal, and each kind of detail fades out as it shrinks toward a pixel. Its random numbers come from two small textures, because hashing them made the shader much slower.
+**Fine detail** (the ground shader in `src/world/kit.js`). People tread in each other's steps, so the boot prints run in two beaten paths, one for each way, with fresh prints over old ones. The snow between them is packed smooth. Some stretches have a sled's runners, or a child's prints wandering from side to side. Loose crumbs lie along the paths and the broken edges. It is a height field that bends the normal, and each kind of detail fades out as it shrinks toward a pixel. Ground seen at a shallow angle has long, thin pixels, so the fading goes by a size between their length and their width (`footprint`): by length alone, all but the nearest snow would lose its detail and look smeared.
+
+The grain of the powder (`powder`) covers everything. It is three octaves of noise that are always about as fine as the pixels can hold, the finest fading in and the coarsest out as the camera comes nearer, so the snow is powdery at any distance. On a steep bank it is laid on from the sides as well as from above, so it is not drawn out down the slope.
+
+The shader's random numbers come from two small textures, because hashing them made the shader much slower.
 
 **Light.** Lying snow is matt. The shading wraps a little past the terminator, as light does in snow, and brightens slightly toward the moon. The only sparkle is the glints of single crystals.
 

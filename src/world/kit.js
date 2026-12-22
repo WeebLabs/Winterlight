@@ -306,8 +306,8 @@ function ornOBC(sh) {
   Ground snow, modelled on photographs of real trails. The strip's own shape (track.js) holds
   everything down to about half a metre: the sunken floor, its ragged edges and the heaps along
   them. The shader adds the rest as a height field, shaded by bending the normal:
-  - off the trail: soft drifts, small pits where snow has dropped from the branches, and a
-    coarse grain; where the wind gets in, ripples and a crust cut into low steps. All of it is in world space, repeating every 256 m so they survive the
+  - everywhere: the grain of the powder (see powder), at every distance;
+  - off the trail: soft drifts, and small pits where snow has dropped from the branches; where the wind gets in, ripples and a crust cut into low steps. All of it is in world space, repeating every 256 m so they survive the
     scene's rebasing (uSpkShift);
   - on the trail, in (s, lat): two beaten paths, one for each way, where people have trodden in
     each other's steps, with fresh boot prints on top; smoothly packed snow between them; and in
@@ -349,6 +349,40 @@ float cellNoise(vec2 i, vec2 f, float seed) {
   return mix(mix(v.x, v.y, f.x), mix(v.z, v.w, f.x), f.y);
 }
 float tNoise(vec2 p, float seed) { vec2 i = floor(p); return cellNoise(i, p - i, seed); }
+// Value noise from -0.5 to 0.5 with its slope, for a single fetch: (slope, value)
+vec3 tNoiseD(vec2 p, float seed) {
+  vec2 i = floor(p), f = p - i, u = f * f * (3.0 - 2.0 * f);
+  vec4 v = texelFetch(tLattice, ivec2(mod(i + seed * vec2(37.0, 101.0), 256.0)), 0);
+  float k = v.x - v.y - v.z + v.w;
+  return vec3(6.0 * f * (1.0 - f) * (vec2(v.y, v.z) - v.x + k * u.yx), v.x + (v.y - v.x) * u.x + (v.z - v.x) * u.y + k * u.x * u.y - 0.5);
+}
+// Powder. Snow is a heap of crystals, rough at every size, so its grain is always drawn at about
+// the finest size the pixels can hold: three octaves, the finest fading in and the coarsest out
+// as the camera comes nearer. Every octave stays put in the world. Alternate ones are turned (by
+// 3-4-5 triangles, which keeps the 256 m repeat), or their square cells would show. Returns the
+// slope and, for shading the hollows, the height, each as a share of the whole.
+vec3 powder(vec2 x, float fw) {
+  float L = max(log2(fw * 1.7), -8.0), l0 = floor(L), t = L - l0;
+  vec3 sum = vec3(0.0);
+  for (int k = 0; k < 3; k++) {
+    float l = l0 + float(k), c = exp2(l), w = (k == 0 ? 1.0 - t : k == 2 ? t : 1.0) * (1.0 - smoothstep(0.05, 0.20, c));
+    if (w <= 0.0) continue;
+    bool odd = mod(l, 2.0) > 0.5;
+    vec2 q = odd ? vec2(4.0 * x.x + 3.0 * x.y, -3.0 * x.x + 4.0 * x.y) * 0.25 : x;
+    vec3 n = tNoiseD(q / c, 80.0 + l);
+    if (odd) n.xy = vec2(4.0 * n.x - 3.0 * n.y, 3.0 * n.x + 4.0 * n.y) * 0.25;
+    sum += n * w;
+  }
+  return sum * 0.5;
+}
+// How much ground a pixel covers, for fading detail out. Seen at a shallow angle a pixel is long
+// and thin. Going by its length would wipe the detail off all but the nearest ground, and going
+// by its width would let it shimmer, so this lies between the two.
+float footprint(vec2 p) {
+  vec2 a = dFdx(p), b = dFdy(p);
+  float m = max(max(length(a), length(b)), 1e-5), n = abs(a.x * b.y - a.y * b.x) / m;
+  return max(sqrt(m * n), m * 0.3) * 1.2;
+}
 // value noise whose lattice repeats every P cells
 float pNoise(vec2 p, vec2 P, float seed) {
   vec2 i = floor(p), f = fract(p);
@@ -522,15 +556,12 @@ float windHeight(vec2 x, float fw, float trail, float bend) {
       h += (exp(-(q - 1.25) * (q - 1.25) * 9.0) * 0.25 - (1.0 - smoothstep(0.3, 1.1, q))) * 0.016 * rp;
     }
   }
-  // grain: snow is a heap of crystals and small lumps, never a smooth sheet
-  h += (tNoise(x * 16.0, 56.0) - 0.5) * 0.0075 * (1.0 - smoothstep(0.012, 0.035, fw));
-  h += (tNoise(x * 50.0, 59.0) - 0.5) * 0.0032 * (1.0 - smoothstep(0.004, 0.012, fw));
   return h;
 }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
   vec2 gX = vSpkW.xz + uSpkShift.xz;
-  float gFwW = length(fwidth(gX));
-  float gFw = length(fwidth(vTrail));
+  float gFwW = footprint(gX);
+  float gFw = footprint(vTrail);
   float gTrail = 1.0 - smoothstep(-0.2, 0.1, vEdge);
   // Slopes are measured across a small step in each direction. Screen derivatives of the height
   // itself come in 2 x 2 pixel blocks, which showed as steps along sharp edges.
@@ -553,7 +584,25 @@ float windHeight(vec2 x, float fw, float trail, float bend) {
   }
   // packed snow in prints is a little greyer, and faint drifts of brighter, finer snow lie on top
   diffuseColor.rgb *= (1.0 - min(gPrint, 1.0) * 0.06) * (0.97 + 0.06 * pNoise(gX / 2.56, vec2(100.0), 57.0));
-  vec3 gN0 = normalize(vNormal);   // the strip's own normal, before the detail`)
+  vec3 gN0 = normalize(vNormal);   // the strip's own normal, before the detail
+  // The powder. On a steep bank a pattern laid on from above would be drawn out down the slope, so
+  // there it is laid on from the sides as well, each by how squarely it faces the surface.
+  vec3 gP = vec3(0.0);   // its slope, in world space
+  float gPow = 0.0;
+  if (gFwW < 0.15) {
+    vec3 nW0 = inverseTransformDirection(gN0, viewMatrix), w = nW0 * nW0;
+    w = w.y > 0.92 ? vec3(0.0, 1.0, 0.0) : max(w - 0.04, 0.0);
+    w /= w.x + w.y + w.z;
+    vec3 n = powder(gX, gFwW) * w.y;
+    gP.xz = n.xy; gPow = n.z;
+    if (w.x > 0.0) { n = powder(vec2(vSpkW.y, gX.y), gFwW) * w.x; gP.yz += n.xy; gPow += n.z; }
+    if (w.z > 0.0) { n = powder(vec2(gX.x, vSpkW.y), gFwW) * w.z; gP.xy += n.xy; gPow += n.z; }
+    // trodden snow is pressed smoother
+    float soft = 1.0 - 0.35 * gTrail - 0.25 * min(gPrint, 1.0);
+    gP *= 0.24 * soft;
+    // the hollows between the grains are a little darker, in any light
+    diffuseColor.rgb *= 1.0 + 0.26 * soft * gPow;
+  }`)
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
   {
     vec3 nW = inverseTransformDirection(normal, viewMatrix);
@@ -573,7 +622,8 @@ float windHeight(vec2 x, float fw, float trail, float bend) {
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   {
     vec2 tS = vec2(dFdx(vTrailS), dFdy(vTrailS)), tL = vec2(dFdx(vTrail.y), dFdy(vTrail.y));
-    vec2 dH = gW.x * vec2(dFdx(vSpkW.x), dFdy(vSpkW.x)) + gW.y * vec2(dFdx(vSpkW.z), dFdy(vSpkW.z)) + gG.x * tS + gG.y * tL;
+    vec2 dH = gW.x * vec2(dFdx(vSpkW.x), dFdy(vSpkW.x)) + gW.y * vec2(dFdx(vSpkW.z), dFdy(vSpkW.z)) + gG.x * tS + gG.y * tL
+      + vec2(dot(gP, dFdx(vSpkW)), dot(gP, dFdy(vSpkW)));
     vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition);
     vec3 r1 = cross(sy, normal), r2 = cross(normal, sx);
     float det = dot(sx, r1) * faceDirection;
