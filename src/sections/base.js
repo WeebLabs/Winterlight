@@ -347,6 +347,7 @@ export class Section {
     const bands = [
       { cs: 4, cl: 3.6, a0: 0, a1: 28.8, lod: 'hi' },
       { cs: 6, cl: 6, a0: 28.8, a1: 70.8, lod: 'lo' },
+      { cs: 7, cl: 6, a0: 70.8, a1: 88.8, lod: 'lo' },   // as far as the ground goes; the sky takes over from there
     ];
     for (const b of bands) {
       const i0 = Math.round(this.s0 / b.cs), i1 = Math.round(this.s1 / b.cs);
@@ -354,7 +355,7 @@ export class Section {
       for (let i = i0; i < i1; i++) {
         for (let side = -1; side <= 1; side += 2) {
           for (let k = 0; k < nl; k++) {
-            const key = (side > 0 ? k : -1 - k) * 16 + b.cs;
+            const key = (side > 0 ? k : -1 - k) * 16 + b.cs;   // b.cs tells the bands apart
             const h = (n) => hash2(i, key * 16 + n, seed);
             const s = (i + 0.1 + 0.8 * h(0)) * b.cs;
             const a = b.a0 + (k + 0.1 + 0.8 * h(1)) * b.cl;

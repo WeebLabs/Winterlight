@@ -71,15 +71,17 @@ Every light has its colour in the bake too, so coloured bulbs tint the snow and 
 
 ## Trees
 
-Each spruce (`src/world/trees.js`) is a stack of loose whorls of drooping boughs. Up close, a bough is a thin limb carrying up to 18 separate sprigs, with a few more hanging beneath it. Each sprig is its own small card, bowed and turned a little differently from its neighbours and cut out by a needle texture, so needles stay at a believable size and a bough has depth. Snow lies along the limb and out along the sprigs like fingers, and a finer dusting is drawn into the texture. A dark core with a ragged rim hides the sky near the trunk.
+Each spruce (`src/world/trees.js`) is a stack of loose whorls of drooping boughs. Up close, a bough is a thin limb carrying up to 18 separate sprigs, with a fringe of others hanging beneath it. Each sprig is its own small card, bowed and turned a little differently from its neighbours and cut out by a needle texture, so needles stay at a believable size and a bough has depth. Snow lies along the limb and out along the sprigs like fingers. The shader works out the outline of each lump pixel by pixel, with rounded lobes and a crumbling rim, so it does not show the lump's few corners. Smaller pads of snow, with needles sticking out through them, are drawn into the texture. A dark core with a ragged rim hides the sky near the trunk.
 
-Farther off, a bough is one card carrying a drawing of the same limb, with the same sprigs in the same places (`BOUGH` is the shared plan). Both drawings are made once at start-up, in one texture. The cards use alpha to coverage, so their edges stay fine under multisampling.
+Farther off, a bough is one card carrying a drawing of the same limb, with the same sprigs in the same places (`BOUGH` is the shared plan), and a second card hangs below it for the fringe. Pines have shoots of their own, with long needles in tufts. Up close these turn every way, and farther off a pine's bough is two or three cards tilted about the limb, so the crown is a set of clouds and not of plates. All the drawings are made once at start-up, in one texture.
+
+A little light from the night sky is added to needles and to the snow on them (`SKY_LEAK` in `src/world/kit.js`). It stands for the sky seen through gaps too fine for the bake, and keeps a dark stand from becoming one black shape. The cards use alpha to coverage, so their edges stay fine under multisampling.
 
 There are five levels of detail. Every level has the same boughs in the same places, so a tree keeps its outline as it changes level:
 
-- **Full, within 14 m.** Separate sprigs in two segments, the limbs' wood, and the roundest snow. About 39,000 to 89,000 triangles a tree.
+- **Full, within 14 m.** Separate sprigs in two segments, the limbs' wood, and the roundest snow. About 22,000 to 100,000 triangles a tree.
 - **Near, to 30 m.** The same sprigs, flat, with lighter snow. Under 40% of the triangles. The small filler sprays draw in toward the trunk, out of sight, between 18 m and 28 m.
-- **Middle, to 60 m.** One card per bough, and no fillers.
+- **Middle, to 60 m.** Whole boughs as cards, and no fillers.
 - **Light, to 100 m.** Fewer vertices again.
 - **Lightest, beyond 100 m.** One clump of snow per bough.
 
@@ -89,7 +91,7 @@ Five times a second, each section sorts its trees between the levels by distance
 
 The same builder makes every conifer, from options listed above `FirVariant`: full spruces, narrow spires, old thin ones that have lost boughs, tall ones with a crown high on a bare trunk, pines, one broken off by a storm, saplings, and the even ones that get decorated.
 
-`scatterTrees` in `src/sections/base.js` plants them. The forest changes from place to place (`standAt`): thickets of spruce, stands of pines with little under them, and mixed woods. Every so often the trees stand back from the trail on one side (`gladeAt`), and one sees across a clearing into the forest behind. Each section also looks for up to two gaps through which a small lit tree can be seen far back in the woods (`src/sections/forest.js`).
+`scatterTrees` in `src/sections/base.js` plants them. The forest changes from place to place (`standAt`): thickets of spruce, stands of pines with little under them, and mixed woods. Every so often the trees stand back from the trail on one side (`gladeAt`), and one sees across a clearing into the forest behind. Each section also looks for up to two gaps through which a small lit tree can be seen far back in the woods (`src/sections/forest.js`). Trees stand up to 89 m to either side, about as far as the ground goes. Beyond that the sky shader takes over, with three ridges of spruces, one behind the other, and mist between them.
 
 ## Undergrowth, dead wood, boulders and lanterns
 
@@ -171,10 +173,10 @@ Measured on an Apple M1 Max in headless Chrome, on a 60 Hz clock:
 
 The two versions were timed in turn, twice each. While the laptop is busy or throttled, readings can be two or three times higher.
 
-The drifts and the new trail have only been timed while the GPU was busy with other work. Run in turn with the version before them at 1656 × 1626, they made a frame up to about 20% slower, and typically about 10%. The later rebuild of the trees draws around a million more triangles a frame, but its GPU time, also measured on a busy machine, was within the noise. The mixed forest draws about the same number of triangles as the one before it, in about 70 more draw calls, and has not been timed reliably yet. Lighting a stretch of forest costs up to about 5% more now that lights have colours, and a village costs about one and a half times as much as a stretch of forest. A village draws fewer triangles than the forest (about 2.5 million against 3.2 million) in a similar number of draw calls. The table needs repeating on an idle machine.
+The drifts and the new trail have only been timed while the GPU was busy with other work. Run in turn with the version before them at 1656 × 1626, they made a frame up to about 20% slower, and typically about 10%. The later rebuild of the trees draws around a million more triangles a frame, but its GPU time, also measured on a busy machine, was within the noise. The mixed forest draws about the same number of triangles as the one before it, in about 70 more draw calls, and has not been timed reliably yet. The latest work on the boughs and the deeper forest adds about 1 to 2 ms to a frame at 1656 × 1035 (from 8.0–9.5 ms to 9.1–10.6 ms, on a busy machine). Lighting a stretch of forest costs up to about 5% more now that lights have colours, and a village costs about one and a half times as much as a stretch of forest. A village draws fewer triangles than the forest (about 2.5 million against 3.2 million) in a similar number of draw calls. The table needs repeating on an idle machine.
 
 - **Wind.** Swaying everything adds about 0.1 ms to a frame of about 6 ms at 1656 × 1626, timed in turn with the version before it.
-- **Walking.** Over 40 s at 1600 × 900 and twice the usual speed, with sections baking along the way, no frame in 2,400 took longer than 20 ms. This still holds with the wind and the sound on.
+- **Walking.** Over 40 s at 1600 × 900 and twice the usual speed, with sections baking along the way, no frame in 2,400 took longer than 20 ms. This still held with the wind and the sound on. Since the latest work on the boughs and the deeper forest, four of eight walks of 1,000 to 1,500 frames had no slow frame, two had 1 and 8, and two had 95 and 151, one of those while other captures ran. The GPU was shared with other work throughout, and none of the seven walks of the version before showed any, so this needs repeating on an idle machine.
 - **High refresh rates.** At 3024 × 1964 a frame takes longer than the 8.3 ms that 120 Hz allows, so expect 60 Hz there. The walk has not been timed on a 120 Hz display since these changes.
 
 ## Mist, bloom and sky
@@ -182,7 +184,7 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 - **Mist** (`src/post.js`). At a quarter of the resolution, each view ray is marched through the air, picking up the light the baker stored in the probe grids. The halo round a lit tree and the shafts of moonlight between trunks are therefore the path-traced light itself. `MIST` in `src/config.js` sets how thick it is. The scene's own fog still does the dimming with distance.
 - **Grade** (`src/post.js`). Contrast is raised about a fixed middle brightness, by brightness alone so colours keep their hue, before the tone curve.
 - **Bloom** (`src/post.js`). A chain of half-size copies, blurred on the way down and up. It replaces Three's `UnrealBloomPass`, whose glows came out square.
-- **Sky** (`src/world/sky.js`). Fine stars, a faint Milky Way, drifting cloud lit by the moon, the moon, and snowy mountains above a dark treeline. A shooting star crosses now and then.
+- **Sky** (`src/world/sky.js`). Fine stars, a faint Milky Way, drifting cloud lit by the moon, the moon, and snowy mountains above ridges of dark spruces. A shooting star crosses now and then.
 - **Falling snow** (`src/world/snowfall.js`). The flakes hold their place in the world and the walk goes through them. They are densest within a few metres, where they can be seen to stream past; distant ones are smaller and dimmer. Most flakes are ragged clumps of crystals and a few are single six-armed crystals, drawn once at start-up (`src/world/flakes.js`). They turn over as they fall, with the big clumps dropping fastest, and ride the same wind as the trees. Each is drawn out slightly along its path, and those right by the lens are out of focus. A small dense box of flakes surrounds the camera, inside a large sparse one. Every flake reads the baked light where it is, so it turns gold near a lit tree. Now and then a branch sheds its snow.
 
 ## Files

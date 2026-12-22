@@ -71,12 +71,16 @@ const GI_PROBE_LIGHT = /* glsl */ `
   }`;
 // Needles, twigs and the snow on them let light through and scatter it, so foliage is lit softly
 // round to its shaded side, and glows at the edges when the moon stands behind it.
+const SKY_LEAK = [0.030, 0.055, 0.115];
 const GI_FOLIAGE_LIGHT = /* glsl */ `
   {
     vec3 nW = inverseTransformDirection(normal, viewMatrix);
     float mv;
     // the light at a wall is read a little in front of it, clear of the dark inside the house
     vec3 E = giIrradiance(vGIW + (vFol.y > 0.9 && vFol.x > 1.5 ? nW * 0.8 : vec3(0.0)), nW, mv);
+    // The night sky seen through the gaps in the crowns: too fine for the bake, whose trees are soft
+    // clouds, but without it a stand with no lamps near it is one black shape.
+    if (vFol.y < 0.5 || (vFol.y > 1.5 && vFol.x < 0.5)) E += vec3(${SKY_LEAK.join(', ')}) * (0.35 + 0.65 * max(nW.y, 0.0)) * smoothstep(0.0, 0.12, dot(vColor, vec3(1.0)));
     reflectedLight.indirectDiffuse += E * BRDF_Lambert(material.diffuseColor);
     float nl = dot(nW, uMoonDirW), wr = max((nl + 0.45) / 1.45, 0.0);
     float cm = max(dot(normalize(vGIW - cameraPosition), uMoonDirW), 0.0);
@@ -182,10 +186,12 @@ ${GI_FRAG_DECL}`)
   if (vFol.y < 0.5) {
     // needle card
     diffuseColor.a = tTx.a * (1.0 + 0.3 * tLod);
-    vec3 nc = diffuseColor.rgb * mix(0.45, 1.4, tTx.r);
+    vec3 nc = diffuseColor.rgb * mix(0.4, 2.1, tTx.r);
+    // snow lies on top: seen from below, a spray is dark, with only a little showing through
+    float tTop = smoothstep(-0.25, 0.2, dot(normalize(vNormal), normalize(vViewPosition)));
     // frost: whole sprays are rimed in patches, on top of the lumps drawn in the texture
     float tP = smoothstep(0.34, 0.72, tnNoise(vTP * 2.3) * 0.6 + tnNoise(vTP * 9.0) * 0.4);
-    float tFr = clamp(tTx.g + (0.22 + 0.5 * tP) * smoothstep(0.25, 0.95, tTx.r), 0.0, 1.0);
+    float tFr = clamp(tTx.g * (0.8 + 0.4 * tP) * mix(0.5, 1.0, tTop) + (0.16 + 0.44 * tP) * smoothstep(0.3, 0.95, tTx.r), 0.0, 1.0);
     diffuseColor.rgb = mix(nc, ${v3(COLORS.snow)}, clamp(tFr * vFol.x, 0.0, 1.0));
   } else if (vFol.y > 0.9 && vFol.y < 0.98) {
     // sawn or hewn timber, its grain running along the first texture coordinate (in metres)
@@ -204,13 +210,21 @@ ${GI_FRAG_DECL}`)
     float crest = clamp(vFol.y - 2.0, 0.0, 1.0);
     float tC = tnNoise(vTP * 3.2) * 0.65 + tnNoise(vTP * 7.5) * 0.35;
     float tFine = mix(tnNoise(vTP * 26.0), 0.5, smoothstep(0.012, 0.04, tFw));
+    if (vFol.x < 0.5) {
+      // On a bough, the outline is worked out here rather than from the few corners of the lump:
+      // rounded lobes, and a crumbling rim where the needles come through.
+      vec2 q = abs(vTUv);
+      float r = pow(q.x * q.x * q.x + q.y * q.y * q.y, 0.3333), n = (tnNoise(vTP * 5.5) - 0.42) * 0.6 + (tnNoise(vTP * 13.0) - 0.45) * 0.4;
+      crest = clamp((1.0 - r) * 1.25 + n * smoothstep(0.1, 0.8, r) + (tFine - 0.5) * 0.45 * smoothstep(0.35, 0.9, r), 0.0, 1.0);
+      tC = 0.5 + 0.55 * (tC - 0.5) + 0.25 * (tnNoise(vTP * 2.1) - 0.5);
+    }
     float tClump = smoothstep(0.30, 0.74, tC + (crest - 0.34) * 1.5 + (tFine - 0.5) * 0.4);
-    diffuseColor.rgb *= 0.72 + 0.28 * tClump;   // a little grey toward the edge, where it thins
+    diffuseColor.rgb *= vFol.x < 0.5 ? 0.6 + 0.4 * tClump : 0.72 + 0.28 * tClump;   // a little grey toward the edge, where it thins
     // its rim is a little uneven, and its inside, seen from below, is left out, or it would show
     // as a solid slab
-    diffuseColor.a = smoothstep(0.02, 0.20, crest + (tC - 0.5) * 0.35 + (tFine - 0.5) * 0.18);
+    diffuseColor.a = vFol.x < 0.5 ? smoothstep(0.0, 0.34, crest) : smoothstep(0.02, 0.20, crest + (tC - 0.5) * 0.35 + (tFine - 0.5) * 0.18);
     if (vFol.x > 0.5 ? !gl_FrontFacing : dot(vNormal, vViewPosition) < 0.0) discard;
-    tH = (tC * 0.045 + tFine * 0.012) * (1.0 - 0.7 * min(vFol.x, 1.0)) * (1.0 - smoothstep(0.02, 0.08, tFw));
+    tH = (tC * (vFol.x < 0.5 ? 0.016 : 0.045) + tFine * (vFol.x < 0.5 ? 0.007 : 0.012)) * (1.0 - 0.7 * min(vFol.x, 1.0)) * (1.0 - smoothstep(0.02, 0.08, tFw));
   } else if (vFol.y > 1.09 && vFol.y < 1.15) {
     // stone: mottled, with frost in its hollows
     float tM = tnNoise(vTP * 5.0) * 0.6 + tnNoise(vTP * 17.0) * 0.4, tFine = mix(tnNoise(vTP * 60.0), 0.5, smoothstep(0.006, 0.02, tFw));
@@ -226,7 +240,7 @@ ${GI_FRAG_DECL}`)
     diffuseColor.rgb *= mix(1.45, 0.45 + 1.7 * tPl, tS);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.46, 0.52), 0.16 * tPl * (0.4 + 0.6 * tnNoise(vTP * 4.0)));   // rime on the plates
     float tBlown = dot(tNw.xz, vec2(${WIND.map((x) => (-x).toFixed(2)).join(', ')}));
-    diffuseColor.rgb = mix(diffuseColor.rgb, ${v3(COLORS.snow)}, 0.85 * smoothstep(0.62, 0.9, tBlown * 0.62 + tM * 0.45 + 0.12 * tnNoise(vTP * 2.0)));
+    diffuseColor.rgb = mix(diffuseColor.rgb, ${v3(COLORS.snow)}, 0.85 * smoothstep(0.72, 0.84, tBlown * 0.6 + tM * 0.34 + 0.14 * tnNoise(vTP * 2.0) + 0.24 * (mix(tnNoise(vTP * vec3(34.0, 22.0, 34.0)), 0.5, 1.0 - tS))));
     tH = tM * 0.03 * tS;
   } else if (vFol.y > 1.35 && vFol.y < 1.45) {
     // the ice on a brook: dark and clear, crazed with white, under blown snow

@@ -5,7 +5,8 @@ import { hash2 } from '../util.js';
 /*
   The sky: a deep blue gradient that meets the fog colour at the horizon, fine stars of many
   sizes and a few colours that twinkle gently, a faint Milky Way, thin drifting cloud lit by the
-  moon, the moon itself, and two ranges of snowy mountains with a dark treeline at their feet.
+  moon, the moon itself, and snowy mountains, with the forest going on at their feet: three ridges
+  of spruces, one behind the other, each paler than the one in front.
   It follows the camera, so it is always infinitely far.
 
   The clouds, the mountains and the mottling of the Milky Way all read one small texture of
@@ -96,6 +97,20 @@ export function makeSky() {
         float r2 = 1.0 - abs(2.0 * nz(vec2(az * freq * 6.0, row + 0.67), 0.0).g - 1.0);
         return lo + (hi - lo) * (smoothstep(0.3, 0.7, a) * 0.55 + r1 * r1 * 0.32 + r2 * 0.13);
       }
+      // the tops of a row of spruces, as a height above the ridge they stand on: n of them to a turn
+      float spruces(float az, float n, float seed) {
+        float x = az * n, top = 0.0;
+        for (int k = -1; k <= 1; k++) {
+          float c = floor(x) + float(k);
+          vec3 h = h33(vec3(mod(c, n), seed, 3.0));
+          float dx = abs(x - c - 0.25 - 0.5 * h.x), H = 0.35 + 0.65 * h.y * h.y + 0.25 * h.z, w = 0.42 + 0.3 * h.z;
+          // boughs: the outline steps in and out on its way up
+          float y = 1.0 - dx / w;
+          y += 0.10 * (abs(fract(y * (5.0 + 3.0 * h.x)) - 0.5) - 0.25) * smoothstep(1.0, 0.7, y);
+          top = max(top, H * y);
+        }
+        return max(top, 0.0);
+      }
       void main() {
         vec3 d = normalize(vDir);
         float e = d.y;
@@ -163,9 +178,20 @@ export function makeSky() {
             mc = mix(mc, uHorizon * 0.9, 0.42 + 0.5 * smoothstep(0.10, 0.0, e));
             col = mix(col, mc, m1);
           }
-          float h2 = range(az, 0.57, 0.02, 0.085, 3.0) + 0.006 * nz(vec2(az * 90.0, 0.4), 0.0).g + 0.007 * abs(fract(az * 420.0 + nz(vec2(az * 40.0, 0.8), 0.0).g * 3.0) - 0.5);
-          float m2 = smoothstep(h2 + uPix, h2 - uPix, e);
-          col = mix(col, mix(uFog * 0.95, uFog * 0.5, smoothstep(0.0, 0.07, e)), m2);
+          // the forest, ridge behind ridge, with mist lying between them
+          for (int k = 0; k < 3; k++) {
+            float f = float(k), n = 420.0 - 105.0 * f;
+            float ridge = range(az, 0.57 + 0.17 * f, 0.050 - 0.013 * f, 0.112 - 0.026 * f, 3.0 + f);
+            float h2 = ridge + (0.013 + 0.007 * f) * spruces(az, n, 11.0 + f * 7.0);
+            float soft = uPix + 0.0006, m2 = smoothstep(h2 + soft, h2 - soft, e);
+            if (m2 <= 0.0) continue;
+            float below = max(h2 - e, 0.0);
+            // moonlight catches the snowy crowns; lower down they sink into the mist of the valley
+            float crown = nz(vec2(az * n * 0.11, e * n * 0.35), 0.0).g;
+            vec3 tc = mix(uHorizon * (0.50 - 0.15 * f), uMount * 0.55, smoothstep(0.52, 0.74, crown) * (0.45 - 0.12 * f));
+            tc = mix(tc, mix(uHorizon, uFog, 0.45 + 0.2 * f) * (0.92 - 0.08 * f), smoothstep(0.012, 0.055, below) * 0.8);
+            col = mix(col, tc, m2);
+          }
         }
         col = mix(col, uFog, smoothstep(0.035, -0.01, e));
         gl_FragColor = vec4(col, 1.0);

@@ -19,7 +19,8 @@ import { COLORS } from '../config.js';
   the crown, so bulbs, garlands and ornaments sit on them.
 
   Vertex attributes beyond position, normal and colour:
-  - aTUv: texture coordinates on a needle card;
+  - aTUv: texture coordinates on a needle card; on a lump of snow, where a point of it is, from -1
+    to 1 across and along it, from which the shader draws its outline;
   - aFol: x is how much snow dusts a card, or how near the rim a point of the core is; y is the
     kind of surface: 0 for a needle card, 0.25 for a filler (small sprays between and under the
     boughs), 0.75 for the core, 1 for plain (bark), and 2 to 3 for snow, where y − 2 is how near
@@ -46,7 +47,7 @@ const JN = 24;   // rim jitter samples around each whorl
   - core: sides of the dark core cone.
 */
 const LODS = [
-  { sprigs: 2, limb: true, merge: false, pAlong: 7, pAcross: 5, fAlong: 4, fAcross: 4, wide: 1, endW: 0, core: 14 },
+  { sprigs: 2, limb: true, merge: false, pAlong: 8, pAcross: 7, fAlong: 4, fAcross: 4, wide: 1, endW: 0, core: 14 },
   { sprigs: 1, limb: false, merge: false, pAlong: 4, pAcross: 4, fAlong: 2, fAcross: 3, wide: 1, endW: 0.1, core: 10 },
   { sprigs: 0, along: 4, across: 3, merge: false, pAlong: 3, pAcross: 3, wide: 1.35, endW: 0.15, core: 8 },
   { sprigs: 0, along: 2, joint: 0.7, across: 3, merge: false, pAlong: 2, pAcross: 3, wide: 1.35, endW: 0.34, core: 6 },
@@ -80,130 +81,171 @@ const BOUGH = (() => {
 let nextId = 0;
 
 /* ---- the needle texture ----
-   Drawn once: the top holds a whole bough, for distant trees, and the bottom two sprigs, for
-   near ones. Both have needles along every twig and lumps of snow caught on them.
+   Drawn once. From the top down: a whole bough, for distant spruces; two sprigs, for near ones;
+   and two shoots of pine, whose long needles stand in tufts. Snow lies on them in soft pads that
+   bridge from twig to twig, with needles sticking out through it.
    R is the needle shade, G is snow, A is coverage. */
-const TEX = { w: 1024, h: 768 };
+const TEX = { w: 1024, h: 1024, scale: 2 };   // its layout, and how many texels to each unit of it
 const boughUV = (u, v) => [(8 + u * 1008) / TEX.w, (256 + v * 246) / TEX.h];
-const sprigUV = (k, u, v) => [(k * 512 + 6 + u * 500) / TEX.w, (640 + v * 120) / TEX.h];
+const sprigUV = (k, u, v) => [((k & 1) * 512 + 6 + u * 500) / TEX.w, (640 + (k & 2) * 128 + v * 120) / TEX.h];   // 2 and 3 are the pine shoots
 export function makeNeedleTexture() {
-  const W = TEX.w, H = TEX.h, N = W * H;
-  const R = new Float32Array(N), G = new Float32Array(N), A = new Float32Array(N);
-  let r = rng(7741), clip = [0, 0, W, H];
-  const stamp = (x, y, rad, shade, snow) => {
-    const x0 = Math.max(clip[0], Math.floor(x - rad - 1)), x1 = Math.min(clip[2] - 1, Math.ceil(x + rad + 1));
-    const y0 = Math.max(clip[1], Math.floor(y - rad - 1)), y1 = Math.min(clip[3] - 1, Math.ceil(y + rad + 1));
-    for (let py = y0; py <= y1; py++) {
-      for (let px = x0; px <= x1; px++) {
-        const a = clamp(rad + 0.5 - Math.hypot(px + 0.5 - x, py + 0.5 - y), 0, 1);
-        if (a <= 0) continue;
-        const i = py * W + px;
-        R[i] += (shade - R[i]) * a; G[i] += (snow - G[i]) * a; A[i] += (1 - A[i]) * a;
-      }
-    }
-  };
+  const W = TEX.w * TEX.scale, H = TEX.h * TEX.scale;
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const g = cv.getContext('2d', { willReadFrequently: true });
+  g.scale(TEX.scale, TEX.scale);
+  g.lineCap = 'round';
+  let r = rng(7741);
+  const ink = (shade, snow) => `rgb(${Math.round(255 * clamp(shade, 0, 1))},${Math.round(255 * snow)},0)`;
+  const area = (x, y, w, h, f) => { g.save(); g.beginPath(); g.rect(x + 1, y + 1, w - 2, h - 2); g.clip(); f(); g.restore(); };
   const line = (x0, y0, x1, y1, w0, w1, shade, snow = 0) => {
-    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 0.7));
-    for (let i = 0; i <= n; i++) {
-      const t = i / n;
-      stamp(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, (w0 + (w1 - w0) * t) / 2, shade, snow);
+    // tapered strokes are drawn as a few pieces
+    const n = w0 > 2.2 ? 4 : 1;
+    g.strokeStyle = ink(shade, snow);
+    for (let i = 0; i < n; i++) {
+      g.lineWidth = w0 + (w1 - w0) * (i + 0.5) / n;
+      g.beginPath(); g.moveTo(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n); g.lineTo(x0 + (x1 - x0) * (i + 1) / n, y0 + (y1 - y0) * (i + 1) / n); g.stroke();
     }
   };
-  // needles along a twig from (x0,y0) to (x1,y1), slanting forward, on both sides
-  const needles = (x0, y0, x1, y1, len, step, w = 1.4) => {
-    const L = Math.hypot(x1 - x0, y1 - y0), ux = (x1 - x0) / L, uy = (y1 - y0) / L;
+  const dab = (x, y, rad, shade) => { g.fillStyle = ink(shade, 1); g.beginPath(); g.ellipse(x, y, rad, rad * (0.7 + 0.3 * r()), r() * 3, 0, TAU); g.fill(); };
+  // Needles along a twig from (x0,y0) to (x1,y1), slanting forward, on both sides. The ones near
+  // its end, this year's, are paler. part is the share of them to draw.
+  const needles = (x0, y0, x1, y1, len, step, w, tone = 0, part = 1) => {
+    const L = Math.hypot(x1 - x0, y1 - y0) || 1, ux = (x1 - x0) / L, uy = (y1 - y0) / L;
     for (let d = 0; d < L; d += step * (0.7 + 0.6 * r())) {
       const px = x0 + ux * d, py = y0 + uy * d;
       const k = 0.6 + 0.4 * Math.min(1, (L - d) / (L * 0.3) + 0.2);   // shorter at the very tip
       for (const side of [-1, 1]) {
-        const a = (0.6 + 0.6 * r()) * side, l = len * k * (0.7 + 0.6 * r());
-        const c = Math.cos(a), s = Math.sin(a);
-        line(px, py, px + (ux * c - uy * s) * l, py + (ux * s + uy * c) * l, w, w * 0.6, 0.3 + 0.7 * r());
+        const a = (0.45 + 0.75 * r()) * side, l = len * k * (0.7 + 0.6 * r()), c = Math.cos(a), s = Math.sin(a), sh = 0.2 + 0.6 * r() + tone + 0.2 * d / L;
+        if (r() > part) continue;
+        line(px, py, px + (ux * c - uy * s) * l, py + (ux * s + uy * c) * l, w, w, sh);
       }
     }
   };
-  // Snow lying along a twig: one soft ridge that swells and narrows, and breaks off now and then.
-  const ridge = (x0, y0, x1, y1, t0, t1, rad) => {
-    const L = Math.hypot(x1 - x0, y1 - y0) || 1, ph = r() * 9, ux = (x1 - x0) / L, uy = (y1 - y0) / L;
-    let q = rad, gap = 0;
-    for (let d = t0 * L; d < t1 * L; d += 0.8) {
-      const e = Math.min(1, (d - t0 * L) / (rad * 2) + 0.35, (t1 * L - d) / (rad * 3) + 0.2);
-      if (gap > 0) { gap -= 0.8; continue; }
-      if (r() < 0.02) gap = rad * (0.5 + 1.5 * r());
-      q += (rad * (0.55 + 0.75 * r()) - q) * 0.25;
-      const o = Math.sin(d / rad * 0.7 + ph) * rad * 0.35 + (r() - 0.5) * rad * 0.5;
-      stamp(x0 + ux * d - uy * o, y0 + uy * d + ux * o, q * e, 0.82 + 0.18 * r(), 1);
-      // crumbs caught on the needles beside it
-      if (r() < 0.45) {
-        const c = (r() - 0.5) * rad * 6;
-        stamp(x0 + ux * d - uy * c, y0 + uy * d + ux * c, 0.4 + rad * 0.3 * r(), 0.8 + 0.2 * r(), 1);
-      }
+  // a pad of snow about (x, y), stretched along (dx, dy): many soft dabs that run together, with
+  // crumbs around them
+  const pad = (x, y, dx, dy, long, wide) => {
+    const n = Math.round(12 + long * wide / 14);
+    for (let i = 0; i < n; i++) {
+      const a = (r() + r() - 1) * long, b = (r() + r() - 1) * wide, e = 1 - 0.75 * Math.min(1, Math.hypot(a / long, b / wide));
+      dab(x + dx * a - dy * b, y + dy * a + dx * b, (0.25 + 0.3 * r()) * wide * e + 0.5, 0.84 + 0.16 * r());
+    }
+    for (let i = 0; i < n * 0.7; i++) {
+      const a = (r() * 2 - 1) * long * 1.25, b = (r() * 2 - 1) * wide * 1.5;
+      dab(x + dx * a - dy * b, y + dy * a + dx * b, 0.4 + 0.9 * r(), 0.8 + 0.2 * r());
     }
   };
   // A spray from (x0,y0) to (x1,y1): a twig that bows a little, with side twigs that grow
-  // forward from it, longest a third of the way along. reach is their length, in pixels.
+  // forward from it, longest a third of the way along. reach is their length. The twigs come in
+  // two layers, the lower one darker, so that the spray has some depth.
   const spray = (x0, y0, x1, y1, reach, gap, nl, step, w, bow, snow) => {
     const L = Math.hypot(x1 - x0, y1 - y0), ux = (x1 - x0) / L, uy = (y1 - y0) / L;
     const at = (t) => { const b = 4 * t * (1 - t) * bow * L; return [x0 + ux * L * t - uy * b, y0 + uy * L * t + ux * b]; };
-    const twigs = [];
-    let side = 1;
-    for (let d = gap * 0.6; d < L * 0.94; d += gap * (0.6 + 0.8 * r())) {
-      side = -side;
-      const t = d / L, [bx, by] = at(t);
-      const e = (t < 0.35 ? 0.6 + 0.4 * t / 0.35 : Math.sqrt(Math.max(0.03, 1 - ((t - 0.35) / 0.66) ** 2))) * (0.7 + 0.45 * r());
-      const ang = (0.6 + 0.35 * r()) * side, c = Math.cos(ang), s = Math.sin(ang), l = reach * e;
-      const dx = ux * c - uy * s, dy = ux * s + uy * c;
-      // it bends forward along the main twig
-      const mx = bx + dx * l * 0.55, my = by + dy * l * 0.55;
-      const ex = mx + (dx * 0.8 + ux * 0.35) * l * 0.45, ey = my + (dy * 0.8 + uy * 0.35) * l * 0.45;
-      twigs.push([bx, by, mx, my], [mx, my, ex, ey]);
-      if (l > nl * 3.5) {
-        for (const f of [0.35, 0.65]) {
-          const a2 = ang + side * (f < 0.5 ? -0.7 : 0.55), l2 = l * (0.3 + 0.12 * r());
-          const qx = bx + (ex - bx) * f, qy = by + (ey - by) * f;
-          twigs.push([qx, qy, qx + (ux * Math.cos(a2) - uy * Math.sin(a2)) * l2, qy + (ux * Math.sin(a2) + uy * Math.cos(a2)) * l2]);
+    const lay = (tone, gap, reach) => {
+      const twigs = [];
+      let side = r() < 0.5 ? 1 : -1;
+      for (let d = gap * 0.6; d < L * 0.94; d += gap * (0.6 + 0.8 * r())) {
+        side = -side;
+        const t = d / L, [bx, by] = at(t);
+        const e = (t < 0.35 ? 0.6 + 0.4 * t / 0.35 : Math.sqrt(Math.max(0.03, 1 - ((t - 0.35) / 0.66) ** 2))) * (0.7 + 0.45 * r());
+        const ang = (0.6 + 0.35 * r()) * side, c = Math.cos(ang), s = Math.sin(ang), l = reach * e;
+        const dx = ux * c - uy * s, dy = ux * s + uy * c;
+        // it bends forward along the main twig
+        const mx = bx + dx * l * 0.55, my = by + dy * l * 0.55;
+        const ex = mx + (dx * 0.8 + ux * 0.35) * l * 0.45, ey = my + (dy * 0.8 + uy * 0.35) * l * 0.45;
+        twigs.push([bx, by, mx, my], [mx, my, ex, ey]);
+        if (l > nl * 3.5) {
+          for (const f of [0.35, 0.65]) {
+            const a2 = ang + side * (f < 0.5 ? -0.7 : 0.55), l2 = l * (0.3 + 0.12 * r());
+            const qx = bx + (ex - bx) * f, qy = by + (ey - by) * f;
+            twigs.push([qx, qy, qx + (ux * Math.cos(a2) - uy * Math.sin(a2)) * l2, qy + (ux * Math.sin(a2) + uy * Math.cos(a2)) * l2]);
+          }
         }
       }
-    }
-    for (const q of twigs) needles(...q, nl, step, w);
-    for (const q of twigs) line(...q, w * 1.3, w * 0.7, 0.25);
-    const M = 8;
+      for (const q of twigs) line(...q, w * 1.3, w * 0.8, 0.12 + tone);
+      for (const q of twigs) needles(...q, nl, step, w, tone);
+      return twigs;
+    };
+    lay(-0.2, gap * 2.6, reach * 0.8);
+    const twigs = lay(0.04, gap * 1.35, reach), M = 8;
     for (let i = 0; i < M; i++) {
       const a = at(i / M), b = at((i + 1) / M);
-      needles(...a, ...b, nl * 1.15, step, w);
-      line(...a, ...b, w * 2.6 * (1 - 0.6 * i / M), w * 2.6 * (1 - 0.6 * (i + 1) / M), 0.22);
+      needles(...a, ...b, nl * 1.15, step, w, 0.04);
+      line(...a, ...b, w * 2.4 * (1 - 0.6 * i / M), w * 2.4 * (1 - 0.6 * (i + 1) / M), 0.14);
     }
-    for (const q of twigs) if (r() < 0.8 * snow) ridge(...q, 0, 0.5 + 0.5 * r(), nl * 0.13);
-    for (let i = 0; i < M * 0.8; i++) if (r() < 0.85 * snow) ridge(...at(i / M), ...at((i + 1) / M), 0, 1, nl * 0.24);
+    // snow: on the stem most of the way, and on the inner part of some of the side twigs
+    for (let i = 0; i < M; i++) if (r() < 0.92 * snow) { const [x, y] = at((i + 0.2 + 0.6 * r()) / M); pad(x, y, ux, uy, L / M * (0.45 + 0.4 * r()), nl * (0.6 + 0.6 * r())); }
+    for (const [ax, ay, bx, by] of twigs) {
+      const l = Math.hypot(bx - ax, by - ay);
+      if (l < nl || r() > 0.72 * snow) continue;
+      const f = 0.3 + 0.5 * r();
+      pad(ax + (bx - ax) * f, ay + (by - ay) * f, (bx - ax) / l, (by - ay) / l, l * (0.36 + 0.3 * r()), nl * (0.36 + 0.36 * r()));
+    }
+    // needles that stick out through it
+    for (const q of twigs) needles(...q, nl, step * 1.8, w, 0, 0.4);
   };
   // the whole bough
-  const px = (u, v) => { const [a, b] = boughUV(u, v); return [a * W, b * H]; };
-  clip = [2, 2, W - 2, 510];
-  for (const pass of [true, false]) {
-    for (const b of BOUGH) {
-      if (!!b.axis !== pass) continue;
-      const a = px(b.u0, b.v0), e = px(b.u1, b.v1), L = Math.hypot(e[0] - a[0], e[1] - a[1]);
-      spray(...a, ...e, L * 0.27, 13, 8, 2.1, 1.25, b.v1 * 0.05, 1);
-      ridge(...a, ...e, 0.05, 0.75, 10);
+  const px = (u, v) => { const [a, b] = boughUV(u, v); return [a * TEX.w, b * TEX.h]; };
+  area(0, 0, TEX.w, 512, () => {
+    for (const pass of [true, false]) {
+      for (const b of BOUGH) {
+        if (!!b.axis !== pass) continue;
+        const a = px(b.u0, b.v0), e = px(b.u1, b.v1), L = Math.hypot(e[0] - a[0], e[1] - a[1]);
+        spray(...a, ...e, L * 0.3, 12, 8, 1.9, 1.1, b.v1 * 0.05, 1);
+        const dx = (e[0] - a[0]) / L, dy = (e[1] - a[1]) / L;
+        for (let f = 0.18; f < 0.8; f += 0.2) if (r() < 0.75) pad(a[0] + (e[0] - a[0]) * f, a[1] + (e[1] - a[1]) * f, dx, dy, L * 0.13, 6 + 7 * r());
+      }
     }
-  }
-  line(...px(0, 0), ...px(0.9, 0), 8, 2.5, 0.12);
-  ridge(...px(0.06, 0), ...px(0.85, 0), 0, 1, 14);
+    line(...px(0, 0), ...px(0.9, 0), 8, 2.5, 0.1);
+    for (let u = 0.1; u < 0.85; u += 0.07) if (r() < 0.8) pad(...px(u, (r() - 0.5) * 0.06), 1, 0, 44, 10 + 9 * r());
+  });
   // two sprigs
   for (let k = 0; k < 2; k++) {
     r = rng(7741 + k * 97);
-    clip = [k * 512 + 2, 514, k * 512 + 510, H - 2];
-    const x0 = sprigUV(k, 0, 0)[0] * W, x1 = sprigUV(k, 0.985, 0)[0] * W;
-    spray(x0, 640, x1, 640 + (k ? 6 : -5), 128, 19, 14, 2.3, 1.7, k ? -0.03 : 0.035, 0.75);
+    const y = 640, x0 = sprigUV(k, 0, 0)[0] * TEX.w, x1 = sprigUV(k, 0.985, 0)[0] * TEX.w;
+    area(k * 512, 512, 512, 256, () => spray(x0, y, x1, y + (k ? 6 : -5), 128, 19, 14, 1.9, 1.15, k ? -0.03 : 0.035, 0.85));
+  }
+  // Two shoots of pine: a forked twig with a tuft of long needles at every end
+  for (let k = 0; k < 2; k++) {
+    r = rng(8841 + k * 61);
+    const y = 896, x0 = sprigUV(k + 2, 0, 0)[0] * TEX.w;
+    area(k * 512, 768, 512, 256, () => {
+      const ends = [], stem = [[x0, y]];
+      for (let i = 1; i <= 8; i++) stem.push([x0 + i * 55, y + Math.sin(i * 0.9 + k * 2) * 9]);
+      for (let i = 1; i < 8; i++) {
+        for (const side of [-1, 1]) {
+          const [ax, ay] = stem[i], l = (44 + 52 * r()) * (i < 3 ? 0.75 : 1) * (i > 6 ? 0.7 : 1), a = (0.5 + 0.55 * r()) * side;
+          const ex = ax + Math.cos(a) * l, ey = ay + Math.sin(a) * l;
+          ends.push([ex, ey, a, ax, ay]);
+          if (r() < 0.6) ends.push([ax + Math.cos(a) * l * 0.5 + 16, ay + Math.sin(a) * l * 0.5 - side * 8, a * 0.3, ax, ay]);
+        }
+      }
+      ends.push([...stem[8], 0, ...stem[7]]);
+      for (let i = 0; i < 8; i++) line(...stem[i], ...stem[i + 1], 5 - i * 0.4, 4.6 - i * 0.4, 0.16);
+      for (const [ex, ey, , ax, ay] of ends) line(ax, ay, ex, ey, 2.6, 1.8, 0.16);
+      const tuft = (ex, ey, a, n, tone) => {
+        for (let j = 0; j < n; j++) {
+          const b = a + (r() + r() - 1) * 2.0, l = (26 + 17 * r()) * (1 - 0.18 * Math.abs(b - a)), back = r() * 15;
+          const qx = ex - Math.cos(a) * back, qy = ey - Math.sin(a) * back;
+          line(qx, qy, qx + Math.cos(b) * l, qy + Math.sin(b) * l, 1.25, 1.0, 0.25 + 0.5 * r() + tone);
+        }
+      };
+      for (const [ex, ey, a] of ends) tuft(ex, ey, a, 44, -0.16);
+      for (const [ex, ey, a] of ends) {
+        tuft(ex, ey, a, 40, 0.06);
+        if (r() < 0.85) pad(ex + Math.cos(a) * 3, ey + Math.sin(a) * 3, Math.cos(a), Math.sin(a), 13 + 8 * r(), 8 + 7 * r());
+        tuft(ex, ey, a, 12, 0.04);
+      }
+    });
   }
 
-  const data = new Uint8Array(N * 4);
-  for (let i = 0; i < N; i++) {
-    const a = A[i];
+  const px8 = g.getImageData(0, 0, W, H).data, data = new Uint8Array(W * H * 4);
+  for (let i = 0; i < data.length; i += 4) {
+    const a = px8[i + 3];
     // colour under the transparent parts is a neutral shade, so filtering doesn't darken edges
-    data[i * 4] = Math.round((a > 0.01 ? R[i] : 0.55) * 255);
-    data[i * 4 + 1] = Math.round((a > 0.01 ? G[i] : 0) * 255);
-    data[i * 4 + 3] = Math.round(a * 255);
+    data[i] = a > 3 ? px8[i] : 128;
+    data[i + 1] = a > 3 ? px8[i + 1] : 0;
+    data[i + 3] = a;
   }
   const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat, THREE.UnsignedByteType);
   tex.generateMipmaps = true;
@@ -314,7 +356,7 @@ export class FirVariant {
   droopAt(t, th) {
     return t.droop * (1 + 0.2 * Math.sin(t.K * th + t.ph + 1.3));
   }
-  snowDepth(t) { return t.snow * (0.004 + t.R * 0.075); }
+  snowDepth(t) { return t.snow * (0.005 + t.R * 0.09); }
   // height of a branch above the whorl's top at radial fraction rf: arching down, with the tip
   // turning up a little
   branchY(t, dr, rf) {
@@ -385,25 +427,26 @@ export class FirVariant {
             });
           }
         }
-        const sprig = (b, k, o) => ({
-          ...b, tex: r() < 0.5 ? 0 : 1, flip: r() < 0.5 ? -1 : 1,
-          roll: (r() - 0.5) * 0.8, sag: 0.03 + 0.14 * r(), wide: 0.25 * k, shade: 0.75 + 0.5 * r(), snow: 0, ...o,
+        const o0 = o, sprig = (b, k, o) => ({
+          ...b, tex: (r() < 0.5 ? 0 : 1) + (o0.round ? 2 : 0), flip: r() < 0.5 ? -1 : 1,
+          // a pine's shoots turn every way, some of them upward, so its boughs are clouds and not plates
+          roll: (r() - 0.5) * (o0.round ? 2.6 : 0.8), sag: o0.round ? 0.5 * (r() - 0.62) : 0.03 + 0.14 * r(), wide: 0.25 * k, shade: 0.75 + 0.5 * r(), snow: 0, ...o,
         });
         // the sprigs: all of BOUGH's on a big bough, and fewer, wider ones on a small one
         for (let i = 0; i < ns; i++) {
           const b = BOUGH[Math.floor(((i + 0.5) / ns) * 16)];
           if (b.u0 < o.bare) continue;
           const q = sprig(b, Math.min(1.5, Math.sqrt(16 / ns)), {});
-          if (b.u0 < 0.9 && r() < 0.45 + 0.6 * t.snow) q.snow = this.snowDepth(t) * (0.45 + 0.45 * r());
+          if (b.u0 < 0.9 && r() < 0.5 + 0.55 * t.snow) q.snow = this.snowDepth(t) * (0.55 + 0.45 * r());
           br.sprigs.push(q);
         }
         br.sprigs.push(sprig(BOUGH[16], 1, { roll: (r() - 0.5) * 0.5 }));
         if (ns > 7) br.sprigs.push(sprig(BOUGH[17], 1, { roll: (r() - 0.5) * 0.5 }));
-        // sprays hanging under the limb, and a smaller bough between this one and the next, a
-        // little lower: the fillers
-        for (let i = 0; i < Math.round(ns / 4); i++) {
+        // sprays hanging under the limb like a fringe, and a smaller bough between this one and the
+        // next, a little lower: the fillers
+        for (let i = 0; i < Math.round(ns / (o.round ? 5 : 2.6)); i++) {
           const u = Math.max(0.3, o.bare) + (0.9 - Math.max(0.3, o.bare)) * r();
-          br.sprigs.push(sprig({ u0: u, v0: (r() - 0.5) * 0.5, u1: u + 0.1, v1: (r() - 0.5) * 0.9 }, 1.2, { hang: 0.45 + 0.3 * r(), roll: (r() - 0.5) * 3, fill: true }));
+          br.sprigs.push(sprig({ u0: u, v0: (r() - 0.5) * 0.5, u1: u + 0.1, v1: (r() - 0.5) * 0.9 }, 1.2, { hang: 0.45 + 0.4 * r(), roll: (r() - 0.5) * 3 }));
         }
         br.fill = {
           th: th + spacing * (0.42 + 0.16 * r()), reach: br.reach * (0.68 + 0.2 * r()), dr: br.dr, tip: 0.95, w: w * 0.8,
@@ -442,14 +485,16 @@ export class FirVariant {
     const at = (t, br, u, v, out) => {
       const rf = 0.04 + (br.tip - 0.04) * u, hw = halfW(t, br, rf);
       out.copy(rad).multiplyScalar(t.R * br.reach * rf).addScaledVector(side, v * hw + br.sweep * rf * rf * t.R);
-      out.y = this.branchY(t, br.dr, rf) + br.dy - v * v * hw * 0.42 + v * hw * Math.sin(br.roll);
+      out.y = this.branchY(t, br.dr, rf) + br.dy - v * v * hw * (o.round ? -0.3 : 0.42) + v * hw * Math.sin(br.roll);
       return out;
     };
     // it is darker toward the trunk, where the boughs above shade it
-    const depth = (u) => 0.5 + 0.6 * Math.min(1, u * 1.25);
+    const depth = (u) => 0.42 + 0.72 * Math.min(1, u * 1.2) ** 1.2;
 
-    // a whole bough as one card
-    const card = (t, br) => {
+    // A whole bough as one card. tilt turns it about its limb, and u0 is where its drawing begins:
+    // a pine's bough is three such cards of shoots, tilted apart, so it has some height from every
+    // side. A spruce's has a second card below, for the sprays that hang from its limb.
+    const card = (t, br, tilt = 0, tex = 0) => {
       const start = cards.count, S = L.along, C = L.across;
       for (let i = 0; i <= S; i++) {
         // with two segments, the joint goes where it best follows the droop and the tip's upturn
@@ -459,11 +504,30 @@ export class FirVariant {
           const x = (k / (C - 1)) * 2 - 1;
           at(t, br, u, x, v);
           if (C === 2) v.y += 0.18 * halfW(t, br, u);   // flat across, at its average height
+          if (tilt) {
+            const q = x * halfW(t, br, 0.04 + (br.tip - 0.04) * u);
+            v.addScaledVector(side, q * (Math.cos(tilt) - 1));
+            v.y += q * Math.sin(tilt);
+          }
           n.copy(lift).addScaledVector(rad, 0.55).addScaledVector(side, x * 0.35).normalize();
-          cards.vert(v, n, col, ...boughUV(u, x), br.dust, 0);
+          cards.vert(v, n, col, ...(o.round ? sprigUV(2 + tex, (u - o.bare) / (1 - o.bare), x) : boughUV(u, x)), br.dust, 0);
         }
       }
       cards.grid(start, S + 1, C);
+    };
+    const fringe = (t, br) => {
+      const start = cards.count, flip = br.sweep > 0 ? 1 : -1;
+      for (const u of [0.12, 0.6, 0.97]) {
+        for (let k = 0; k < 2; k++) {
+          at(t, br, u, 0, v);
+          v.y -= k * 0.8 * halfW(t, br, u) * (u > 0.9 ? 0.5 : 1);
+          v.addScaledVector(rad, k * 0.05 * t.R);
+          col.copy(COLORS.needle).multiplyScalar(br.shade * depth(u) * (0.8 - 0.3 * k));
+          n.copy(lift).multiplyScalar(0.35).addScaledVector(rad, 0.7).addScaledVector(side, flip * 0.5).normalize();
+          cards.vert(v, n, col, ...boughUV(u, flip * k * 0.95), br.dust * 0.45, 0);
+        }
+      }
+      cards.grid(start, 3, 2);
     };
 
     // One sprig as a card of its own, bowed and drooping toward its end. Its normals lean out
@@ -500,7 +564,7 @@ export class FirVariant {
       cards.grid(start, S + 1, 2);
       // the finger of snow along it
       if (q.snow > 0 && L.fAlong) {
-        const h = Math.min(q.snow, len * 0.17), w = len * 0.15;
+        const h = Math.min(q.snow * 1.2, len * 0.19), w = len * 0.17;
         across.crossVectors(dir, UP).normalize();
         lump(L.fAlong, L.fAcross, w, h, len * 0.39, q.roll * 7, L.endW, (f, out) => {
           const g = -0.04 + 0.82 * f;
@@ -526,12 +590,12 @@ export class FirVariant {
         const rw = (endW + (1 - endW) * Math.pow(pr, 0.36)) * wf;
         for (let k = 0; k < C; k++) {
           const phi = (k / (C - 1) - 0.5) * Math.PI, sx = Math.sin(phi), cy = Math.cos(phi);
-          v.copy(P).addScaledVector(sx3, sx * hw * rw);
+          v.copy(P).addScaledVector(sx3, sx * hw * rw * (1 + 0.28 * Math.sin(f * 6.3 + ph + (sx > 0 ? 0 : 2.4))));
           v.y += cy * hgt * Math.sqrt(pr) * swell - sx * sx * hw * 0.3 - 0.002;
           n.copy(sx3).multiplyScalar(sx / Math.max(hw, 1e-4)).addScaledVector(UP, cy / Math.max(hgt, 1e-4))
             .addScaledVector(fw3, Math.sin(ang) / Math.max(half, 1e-4)).normalize();
           n.y = Math.max(n.y, -0.2);
-          snow.vert(v, n.normalize(), COLORS.snow, 0, 0, 0, 2 + cy * pr);
+          snow.vert(v, n.normalize(), COLORS.snow, sx, f * 2 - 1, 0, 2 + cy * pr);
         }
       }
       snow.grid(start, S + 1, C);
@@ -569,7 +633,8 @@ export class FirVariant {
       for (const br of this.branches[ti]) {
         aim(br);
         if (L.sprigs) for (const q of br.sprigs) sprig(t, br, q);
-        else card(t, br);
+        else if (o.round) { card(t, br, 0.12); card(t, br, 0.75, 1); if (level < 4) card(t, br, -0.6, 1); }
+        else { card(t, br); if (t.R > 0.06) fringe(t, br); }
         if (L.limb || (o.bare && level < 3)) limb(t, br);
         if (L.merge && br.clumps.length) {
           const c0 = br.clumps[0], c1 = br.clumps[br.clumps.length - 1];
@@ -723,7 +788,7 @@ export function makeTreeVariants() {
   }));
   // fuller, more even trees for the decorated ones, with less snow so the needles show
   const showy = [0, 1].map((i) => new FirVariant(9000 + i * 53, {
-    tiers: 17 + i * 2, width: 1.05, lobes: 8, lobeAmp: 0.07, ragged: 0.12, snow: 0.5, base: 0.07, branchy: 1.25, loose: 0.35,
+    tiers: 17 + i * 2, width: 1.05, lobes: 8, lobeAmp: 0.07, ragged: 0.12, snow: 0.3, base: 0.07, branchy: 1.25, loose: 0.35,
   }));
   return { forest, slim, thin, high, pine, broken, sapling, showy };
 }
