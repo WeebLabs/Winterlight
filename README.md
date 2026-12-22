@@ -60,16 +60,23 @@ There are five levels of detail. Every level has the same boughs in the same pla
 
 Five times a second, each section sorts its trees between the levels by distance, with 1 m of hysteresis so a tree near a boundary does not flip back and forth. It leaves out trees outside the view. A tree that changes level dissolves from one level's geometry to the other's over 0.6 s. For that time it is drawn at both levels, with complementary patterns of dropped pixels. Between 112 m and 130 m, trees dissolve into the fog the same way, and beyond that they are not drawn at all.
 
-## Undergrowth, birches and lanterns
+### Kinds of tree and how they stand
 
-`src/world/flora.js` builds what stands between the spruces, and `scatterFlora` in `src/sections/base.js` places it:
+The same builder makes every conifer, from options listed above `FirVariant`: full spruces, narrow spires, old thin ones that have lost boughs, tall ones with a crown high on a bare trunk, pines, one broken off by a storm, saplings, and the even ones that get decorated.
 
-- **Frosted shrubs.** Fans of curved cards cut out by a twig texture, thickest along the edge of the trail.
+`scatterTrees` in `src/sections/base.js` plants them. The forest changes from place to place (`standAt`): thickets of spruce, stands of pines with little under them, and mixed woods. Every so often the trees stand back from the trail on one side (`gladeAt`), and one sees across a clearing into the forest behind. Each section also looks for up to two gaps through which a small lit tree can be seen far back in the woods (`src/sections/forest.js`).
+
+## Undergrowth, dead wood, boulders and lanterns
+
+`src/world/flora.js` builds what stands and lies between the trees, and `scatterFlora` in `src/sections/base.js` places it:
+
+- **Shrubs.** Frosted twigs, low bushes weighed down by snow, bushes with red berries, and tufts of dead grass. All are fans of curved cards cut out by a twig texture. Each patch of ground favours one kind.
 - **Birches.** Pale, leaning stems with dark flecks, whose limbs end in the same frosted twigs. They grow in loose groups.
-- **Boulders.** Each has a pillow of snow on top.
-- **Lanterns.** Posts beside the trail, up to two per section. Each lantern is a light source in the bake, and hangs free of its post so the wind can swing it.
+- **Dead wood.** Standing dead trees, stumps, and fallen trunks with a broken ridge of snow along them.
+- **Boulders.** Split along flat faces, with a pillow of snow on top. Large ones have smaller ones around them.
+- **Lanterns.** On timber posts or iron crooks, tied with a red bow, up to two per section. Each is a light source in the bake, and hangs free so the wind can swing it. The glass is brightest where the line of sight passes near the flame.
 
-These use the spruce shader, so they take the same baked light. Apart from the lantern flames, they are not in the bake's scene model, so they cast no baked shadows.
+These use the spruce shader, so they take the same baked light. Apart from the lantern flames, they are not in the bake's scene model, so they cast no baked shadows. The bare trunks of pines and other tall trees are, so they do.
 
 ## Wind
 
@@ -107,7 +114,7 @@ The snow is modelled on photographs of real trails and on how wind moves snow. S
 
 **Around things** (`Section.driftAround`). Conifers have a hollow around the trunk and a lumpy ring where the branches shed snow. Boulders, shrubs and posts gather a mound and trail a tapering tail downwind, with a hollow scoured in front of the solid ones. All of it is stronger where the wind is.
 
-**Fine detail** (the ground shader in `src/world/kit.js`). Old dents trodden into each other, fresher boot prints from three walkers, crumbs, a sled's runner grooves now and then, and grain. It is a height field that bends the normal, and each kind of detail fades out as it shrinks toward a pixel. Its random numbers come from two small textures, because hashing them made the shader much slower.
+**Fine detail** (the ground shader in `src/world/kit.js`). People tread in each other's steps, so the boot prints run in two beaten paths, one for each way, with fresh prints over old ones. The snow between them is packed smooth. Some stretches have a sled's runners, or a child's prints wandering from side to side. Crumbs and grain cover it all. It is a height field that bends the normal, and each kind of detail fades out as it shrinks toward a pixel. Its random numbers come from two small textures, because hashing them made the shader much slower.
 
 **Light.** Lying snow is matt. The shading wraps a little past the terminator, as light does in snow, and brightens slightly toward the moon. The only sparkle is the glints of single crystals.
 
@@ -139,7 +146,7 @@ Measured on an Apple M1 Max in headless Chrome, on a 60 Hz clock:
 
 The two versions were timed in turn, twice each. While the laptop is busy or throttled, readings can be two or three times higher.
 
-The drifts and the new trail have only been timed while the GPU was busy with other work. Run in turn with the version before them at 1656 × 1626, they made a frame up to about 20% slower, and typically about 10%. The later rebuild of the trees draws around a million more triangles a frame, but its GPU time, also measured on a busy machine, was within the noise. The table needs repeating on an idle machine.
+The drifts and the new trail have only been timed while the GPU was busy with other work. Run in turn with the version before them at 1656 × 1626, they made a frame up to about 20% slower, and typically about 10%. The later rebuild of the trees draws around a million more triangles a frame, but its GPU time, also measured on a busy machine, was within the noise. The mixed forest draws about the same number of triangles as the one before it, in about 70 more draw calls, and has not been timed reliably yet. The table needs repeating on an idle machine.
 
 - **Wind.** Swaying everything adds about 0.1 ms to a frame of about 6 ms at 1656 × 1626, timed in turn with the version before it.
 - **Walking.** Over 40 s at 1600 × 900 and twice the usual speed, with sections baking along the way, no frame in 2,400 took longer than 20 ms. This still holds with the wind and the sound on.
@@ -165,8 +172,8 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 | `src/sound.js` | What the walker hears: the wind, footsteps and the sounds of the scene |
 | `src/voices.js`, `src/synth.js` | The synthesised sounds, and the worker that makes them |
 | `src/sections/` | Section types: the base class, forest and the village placeholder |
-| `src/world/trees.js` | The procedural snow-laden spruce and its needle textures |
-| `src/world/flora.js` | Shrubs, birches, boulders, lantern posts and the twig texture |
+| `src/world/trees.js` | The procedural conifers and their needle textures |
+| `src/world/flora.js` | Shrubs, birches, dead wood, boulders, lanterns and the twig texture |
 | `src/world/decor.js` | Bulbs, lanterns, string lights, garlands, decorated trees, ornaments and stars |
 | `src/world/wind.js` | The wind, for the shaders and for the script |
 | `src/world/kit.js` | Shared materials and shaders (trees, ground snow and trail, bulbs, haze) |

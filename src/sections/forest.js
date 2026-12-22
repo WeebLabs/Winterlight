@@ -6,6 +6,7 @@ import { rng, pick, TAU } from '../util.js';
   A stretch of forest trail, sparsely dressed for Christmas:
   - now and then a fully decorated tree close to the trail, lit with warm-white bulbs,
     ornaments and a star, sometimes with a second one glowing deeper in the woods;
+  - small lit trees far back in the woods, seen through gaps;
   - strings of lights hung between trailside trees, often in short chains, and now and then
     one strung across the trail overhead;
   - the odd tree with a loose garland of lights wound up it.
@@ -34,15 +35,44 @@ export class ForestSection extends Section {
       // make room, and clear the view to it from the trail
       for (const it of items) {
         if (it.dead) continue;
-        const ds = it.s - s, dl = it.lat - lat, need = room + 0.3 * it.H * it.wf + 0.3;
+        const ds = it.s - s, dl = it.lat - lat, need = room + it.low * 0.9 + 0.3;
         if (ds * ds + dl * dl < need * need) it.dead = true;
-        else if (Math.sign(it.lat) === side && Math.abs(it.lat) < a && Math.abs(ds) < room + 0.3 * it.H) it.dead = true;
+        else if (Math.sign(it.lat) === side && Math.abs(it.lat) < a && Math.abs(ds) < room + it.low) it.dead = true;
       }
       const it = this.treeItem(s, lat, H, wf, r() * TAU, pick(r, kit.trees.showy), 'hi', 'lit', 1);
       it.used = true;
       items.push(it);
       decor.christmasTree(it);
     });
+
+    /* ---- a small tree lit far back in the woods, where there is a gap to see it through ---- */
+    for (let k = 0; k < 2; k++) {
+      let best = null;
+      for (let n = 0; n < 14; n++) {
+        const s = this.s0 + 8 + r() * (this.length - 16), side = r() < 0.5 ? -1 : 1, a = 15 + r() * 22, H = 3 + r() * 2.5;
+        if (T.styleAt(s).decor < 0.5 || a < T.clearAt(s) + 8) continue;
+        // the trees standing between it and someone coming up the trail, 8 to 26 m short of it
+        const block = [];
+        for (const it of items) {
+          if (it.dead || it.used) continue;
+          const near = Math.hypot(it.s - s, it.lat - side * a) < it.low + 0.33 * H;
+          let hides = near ? 9 : 0;
+          for (const back of [8, 14, 20, 26]) {
+            const f = it.lat / (side * a), at = s - back * (1 - f);
+            if (f > 0.03 && f < 1 && Math.abs(it.s - at) < Math.max(0.3, it.low * 0.8)) hides++;
+          }
+          if (hides) block.push([hides, it]);
+        }
+        const cost = block.reduce((x, b) => x + Math.min(b[0], 4), 0);
+        if (!best || cost < best.cost) best = { cost, s, lat: side * a, H, block };
+      }
+      if (!best || best.cost > 16) continue;
+      for (const [n, it] of best.block) if (n > 1) it.dead = true;
+      const it = this.treeItem(best.s, best.lat, best.H, 1, r() * TAU, pick(r, kit.trees.showy), 'hi', 'lit', 1);
+      it.used = true;
+      items.push(it);
+      decor.christmasTree(it, true);
+    }
 
     /* ---- strings of lights between trailside trees ---- */
     for (const side of [-1, 1]) {
@@ -53,23 +83,23 @@ export class ForestSection extends Section {
       for (let i = 0; i + 1 < near.length; i++) {
         const A = near[i], B = near[i + 1];
         const d = A.pos.distanceTo(B.pos);
-        if (d < 2.5 || d > 9.5 || r() > (chain ? 0.65 : 0.22) * T.styleAt(A.s).decor) { chain = false; continue; }
+        if (d < 2.5 || d > 13 || r() > (chain ? 0.65 : 0.36) * T.styleAt(A.s).decor) { chain = false; continue; }
         decor.span(decor.anchor(A, B.pos, 1.9 + r() * 1.1), A, decor.anchor(B, A.pos, 1.9 + r() * 1.1), B, 0.08 + r() * 0.06);
         chain = true;
       }
     }
 
     /* ---- a string across the trail overhead ---- */
-    const nOver = (r() < 0.5 ? 1 : 0) + (r() < 0.15 ? 1 : 0);
+    const nOver = (r() < 0.8 ? 1 : 0) + (r() < 0.3 ? 1 : 0);
     for (let k = 0; k < nOver; k++) {
       const s = this.s0 + 10 + r() * (this.length - 20);
       if (T.styleAt(s).decor < 0.5) continue;
       const best = (side) => {
         let bi = null, bd = 1e9;
         for (const it of live()) {
-          if (it.used || Math.sign(it.lat) !== side || it.H < 4.5 || Math.abs(it.lat) > T.clearAt(it.s) + 5) continue;
+          if (it.used || Math.sign(it.lat) !== side || it.H < 4.5 || Math.abs(it.lat) > T.clearAt(it.s) + 7) continue;
           const d = Math.abs(it.s - s);
-          if (d < 6 && d < bd) { bd = d; bi = it; }
+          if (d < 9 && d < bd) { bd = d; bi = it; }
         }
         return bi;
       };
@@ -83,8 +113,8 @@ export class ForestSection extends Section {
 
     /* ---- garlands ---- */
     for (const it of live()) {
-      if (it.used || it.H < 1.4 || it.H > 10 || Math.abs(it.lat) > T.clearAt(it.s) + 9) continue;
-      if (r() < 0.08 * T.styleAt(it.s).decor) {
+      if (it.used || it.v.o.base > 0.14 || it.H < 1.4 || it.H > 10 || Math.abs(it.lat) > T.clearAt(it.s) + 9) continue;
+      if (r() < 0.17 * T.styleAt(it.s).decor) {
         it.used = true;
         decor.garland(it);
       }
@@ -93,7 +123,7 @@ export class ForestSection extends Section {
     /* ---- a lantern on a post beside the trail ---- */
     for (let k = 0; k < 2; k++) {
       const s = this.s0 + 12 + (k + r()) * (this.length - 24) / 2, st = T.styleAt(s);
-      if (r() > (k ? 0.35 : 0.6) * st.decor) continue;
+      if (r() > (k ? 0.45 : 0.75) * st.decor) continue;
       decor.lantern(s, (r() < 0.5 ? -1 : 1) * (st.trailHalf + 0.75 + r() * 0.4));
     }
 

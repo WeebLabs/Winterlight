@@ -9,7 +9,8 @@ export const COLORS = {
   needle: c('#1c392e'),
   needleRim: c('#2a4a3a'),
   under: c('#0b1814'),
-  bark: c('#2c2119'),
+  bark: c('#3a2e25'),
+  pine: c('#6b4128'),        // the upper trunk of an old pine
   warm: c('#ffae5a'),        // warm-white bulbs, around 2700 K
   fog: c('#0f1f3e'),
   horizon: c('#152c56'),

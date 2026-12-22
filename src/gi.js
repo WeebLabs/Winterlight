@@ -287,15 +287,18 @@ uniform float uCell;
 out vec4 o0;
 float treeDen(int i, vec2 xz, float y) {
   vec4 a = texelFetch(tTrees, ivec2(i, 0), 0);   // x, z, base y, height
-  vec4 b = texelFetch(tTrees, ivec2(i, 1), 0);   // crown scale, lowest tier, tiers
+  vec4 b = texelFetch(tTrees, ivec2(i, 1), 0);   // crown scale, lowest tier, tiers, how round
+  vec4 c = texelFetch(tTrees, ivec2(i, 2), 0);   // where it broke off, how dense, whether its trunk shows
   float yu = (y - a.z) / a.w;
-  if (yu < b.y - 0.06 || yu > 1.03) return 0.0;
+  float dist = length(xz - a.xy);
+  if (yu > min(1.03, c.x)) return 0.0;
+  float stem = c.z > 0.5 && yu < b.y + 0.2 ? 1.1 * smoothstep(0.6, 0.25, dist) : 0.0;
+  if (yu < b.y - 0.06) return stem;
   float span = 0.93 - b.y;
   float u = clamp((yu + 0.04 - b.y) / span, 0.0, 1.0);
-  float r = b.x * (0.33 * pow(1.0 - u, 0.95) + 0.03);
+  float r = b.x * mix(0.33 * pow(1.0 - u, 0.95) + 0.03, 0.05 + 0.15 * pow(sin(PI * (0.12 + 0.78 * u)), 0.8), b.w);   // crownR in trees.js
   r *= 0.82 + 0.18 * fract((yu - b.y) / span * (b.z - 1.0));   // gaps between the tiers
-  float dist = length(xz - a.xy);
-  return 1.1 * smoothstep(r, r * 0.7, dist);
+  return max(stem, 1.1 * c.y * smoothstep(r, r * 0.7, dist));
 }
 void main() {
   ivec2 px = ivec2(gl_FragCoord.xy);
@@ -672,17 +675,19 @@ export class GIBaker {
         if (it.dead) continue;
         const x = it.pos.x + dx, z = it.pos.z + dz, R = it.H * it.wf * it.v.o.width * 0.36;
         if (x + R < x0 || x - R > x0 + bw || z + R < z0 || z - R > z0 + bd) continue;
-        trees.push({ x, z, y: it.pos.y, H: it.H, cs: it.H * it.wf * it.v.o.width, base: it.v.o.base, T: it.v.o.tiers, R });
+        const o = it.v.o;
+        trees.push({ x, z, y: it.pos.y, H: it.H, cs: it.H * it.wf * o.width, base: o.base, T: o.tiers, R, o });
       }
     }
     const nT = Math.min(trees.length, 4096);
-    const td = new Float32Array(nT * 2 * 4);
+    const td = new Float32Array(nT * 3 * 4);
     for (let i = 0; i < nT; i++) {
       const t = trees[i];
       td.set([t.x, t.z, t.y, t.H], i * 4);
-      td.set([t.cs, t.base, t.T, 0], (nT + i) * 4);
+      td.set([t.cs, t.base, t.T, t.o.round], (nT + i) * 4);
+      td.set([t.o.snap, t.o.dens, t.base > 0.14 ? 1 : 0, 0], (2 * nT + i) * 4);
     }
-    job.trees = new THREE.DataTexture(td, Math.max(nT, 1), 2, THREE.RGBAFormat, THREE.FloatType);
+    job.trees = new THREE.DataTexture(nT ? td : new Float32Array(12), Math.max(nT, 1), 3, THREE.RGBAFormat, THREE.FloatType);
     job.trees.needsUpdate = true;
     const CELL = 4, gw = Math.ceil(bw / CELL), gd = Math.ceil(bd / CELL);
     const grid = new Float32Array(gw * 4 * gd * 4).fill(-1), count = new Uint8Array(gw * gd);

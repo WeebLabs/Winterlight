@@ -4,7 +4,7 @@ import { rng } from '../util.js';
 import { makeFlora, makeTwigTexture } from './flora.js';
 import { COLORS, FOG_DENSITY, MOON_DIR } from '../config.js';
 import { LAT_MAX, LAT_POW, VOL_H } from '../gi.js';
-import { WIND_GLSL, TIE_GLSL } from './wind.js';
+import { WIND, WIND_GLSL, TIE_GLSL } from './wind.js';
 
 /*
   Assets shared by every section: tree variants, materials and the uniforms they read.
@@ -175,6 +175,8 @@ ${GI_FRAG_DECL}`)
   float tLod = max(0.0, 0.5 * log2(max(dot(tDx, tDx), dot(tDy, tDy))));
   float tFw = length(fwidth(vTP));
   float tH = 0.0;
+  vec3 tNw = inverseTransformDirection(normalize(vNormal), viewMatrix);
+  float tUp = tNw.y;
   if (vFol.y < 0.5) {
     // needle card
     diffuseColor.a = tTx.a * (1.0 + 0.3 * tLod);
@@ -197,7 +199,24 @@ ${GI_FRAG_DECL}`)
     // as a solid slab
     diffuseColor.a = smoothstep(0.02, 0.20, crest + (tC - 0.5) * 0.35 + (tFine - 0.5) * 0.18);
     if (dot(vNormal, vViewPosition) < 0.0) discard;
-    tH = (tC * 0.045 + tFine * 0.012) * (1.0 - smoothstep(0.02, 0.08, tFw));
+    tH = (tC * 0.045 + tFine * 0.012) * (1.0 - 0.7 * vFol.x) * (1.0 - smoothstep(0.02, 0.08, tFw));
+  } else if (vFol.y > 1.09 && vFol.y < 1.15) {
+    // stone: mottled, with frost in its hollows
+    float tM = tnNoise(vTP * 5.0) * 0.6 + tnNoise(vTP * 17.0) * 0.4, tFine = mix(tnNoise(vTP * 60.0), 0.5, smoothstep(0.006, 0.02, tFw));
+    diffuseColor.rgb *= 0.6 + 0.7 * tM + 0.35 * (tFine - 0.5);
+    diffuseColor.rgb = mix(diffuseColor.rgb, ${v3(COLORS.snow)}, 0.38 * smoothstep(0.52, 0.72, tM + (tFine - 0.5) * 0.4) * (0.35 + 0.65 * max(tUp, 0.0)));
+    tH = (tM * 0.05 + tFine * 0.008) * (1.0 - smoothstep(0.02, 0.08, tFw));
+  } else if (vFol.y > 1.03 && vFol.y < 1.09) {
+    // rough bark or timber: long plates split by dark furrows, and snow blown against the side
+    // that faces the wind
+    float tM = tnNoise(vec3(vTP.x * 15.0, vTP.y * 3.2, vTP.z * 15.0)) * 0.65 + tnNoise(vec3(vTP.x * 38.0, vTP.y * 9.0, vTP.z * 38.0)) * 0.35;
+    float tS = 1.0 - smoothstep(0.02, 0.07, tFw);
+    float tPl = smoothstep(0.32, 0.62, tM);
+    diffuseColor.rgb *= mix(1.45, 0.45 + 1.7 * tPl, tS);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.46, 0.52), 0.16 * tPl * (0.4 + 0.6 * tnNoise(vTP * 4.0)));   // rime on the plates
+    float tBlown = dot(tNw.xz, vec2(${WIND.map((x) => (-x).toFixed(2)).join(', ')}));
+    diffuseColor.rgb = mix(diffuseColor.rgb, ${v3(COLORS.snow)}, 0.85 * smoothstep(0.62, 0.9, tBlown * 0.62 + tM * 0.45 + 0.12 * tnNoise(vTP * 2.0)));
+    tH = tM * 0.03 * tS;
   } else if (vFol.y > 1.15) {
     // birch bark: dark flecks lying across the stem
     float tM = tnNoise(vTP * vec3(7.0, 34.0, 7.0)) * 0.7 + tnNoise(vTP * vec3(3.0, 4.0, 3.0)) * 0.3;
@@ -258,9 +277,10 @@ function ornOBC(sh) {
   - off the trail: soft drifts, small pits where snow has dropped from the branches, and a
     coarse grain; where the wind gets in, ripples and a crust cut into low steps. All of it is in world space, repeating every 256 m so they survive the
     scene's rebasing (uSpkShift);
-  - on the trail, in (s, lat): a floor of old, overlapping dents trodden into each other, with the
-    fresher boot prints of three walkers on top, crumbs between them, and now and then a sled's
-    runner grooves. Every pattern along the trail repeats over exactly 4096 m;
+  - on the trail, in (s, lat): two beaten paths, one for each way, where people have trodden in
+    each other's steps, with fresh boot prints on top; smoothly packed snow between them; and in
+    some stretches a sled's runners, or a child's prints wandering from side to side. Every
+    pattern along the trail repeats over exactly 4096 m;
   - along the edge: crumbled snow, thickest where the wall has broken.
   Each kind of detail fades out as it shrinks toward a pixel, so the snow stays calm far away.
   Lying snow is matt. Light enters it, scatters and leaves some way off, so shading is wrapped
@@ -319,9 +339,9 @@ float bootD(vec2 p) {
   float t = clamp((p.x + 0.085) / 0.15, 0.0, 1.0);
   return length(vec2(p.x - mix(-0.085, 0.065, t), p.y)) - mix(0.042, 0.054, t);
 }
-// Old dents trodden into each other: up to one in each cell c (m), of random depth, size and
-// turn. warp (in cells) pushes the grid about so its rows do not show, and busy (0 to 1) is how
-// much of it is trodden. Returns how deep the point lies in the deepest, 0 to 1.
+// Old dents: up to one in each cell c (m), of random depth, size and turn. warp (in cells) pushes
+// the grid about so its rows do not show, and busy (0 to 1) is how many cells have one. Returns
+// how deep the point lies in the deepest, 0 to 1.
 float dents(float l, vec2 c, float seed, vec2 warp, float busy) {
   float i0 = floor(uGILmS0 / c.x);   // see sNoise
   vec2 p = vec2((gTS + (uGILmS0 - i0 * c.x)) / c.x, l / c.y) + warp, i = floor(p - 0.5);
@@ -338,70 +358,98 @@ float dents(float l, vec2 c, float seed, vec2 warp, float busy) {
   }
   return m;
 }
+// Where people walk: two lines, one for each way, that wander apart and draw together, and now and
+// then swap sides of a puddle or a root. Every wave has a whole number of turns in 4096 m.
+const float TK = 6.2831853 / 4096.0;
+vec2 lines(float s) {
+  float w = 0.20 * sin(s * TK * 32.0) + 0.09 * sin(s * TK * 100.0 + 1.0);
+  return w + vec2(-0.40 + 0.13 * sin(s * TK * 45.0 + 2.0) + 0.05 * sin(s * TK * 151.0), 0.38 + 0.15 * sin(s * TK * 37.0 + 4.0) + 0.05 * sin(s * TK * 173.0 + 1.0));
+}
 float gPrint, gCrumb;
-// One walker's prints along the trail: a step every 'stride' m (which divides 4096), feet 0.2 m
-// apart about the line 'line', heading +s (dir 1) or -s (dir -1). Pits go into pit, the snow
-// pushed up around them into rim, and how much of a print covers the point into mark.
-void walker(vec2 t, float line, float stride, float N, float dir, float depth, float soft, float seed,
+// One walker's prints along the trail: a step every 'stride' m (which divides 4096), feet 'gait' m
+// either side of the line 'line', heading +s (dir 1) or -s (dir -1). Pits go into pit, the snow
+// pushed up around them into rim, and how much of a print covers the point into mark. A print is
+// deepest at the heel and the ball of the foot, with a scuff behind it where the heel came down
+// through the snow, and a little snow kicked out in front.
+void walker(vec2 t, float line, float stride, float N, float dir, float gait, float depth, float soft, float seed,
             inout float pit, inout float rim, inout float mark) {
   float i0 = floor(uGILmS0 / stride), st = (gTS + (uGILmS0 - i0 * stride)) / stride;   // see sNoise
   float i = i0 + floor(st), f = fract(st);
   float side = mod(i, 2.0) < 1.0 ? -1.0 : 1.0;
   float ci = mod(i, N);
   vec4 h = rand4(vec2(ci, floor(ci / 256.0)), seed);
-  vec2 d = vec2((f - 0.5 - (h.x - 0.5) * 0.12) * stride, t.y - line - side * 0.1 - (h.y - 0.5) * 0.05);
-  float ang = side * (0.08 + 0.14 * h.z);   // toes turned out
+  vec2 d = vec2((f - 0.5 - (h.x - 0.5) * 0.14) * stride, t.y - line - side * gait - (h.y - 0.5) * 0.05);
+  float ang = side * dir * (0.05 + 0.16 * h.z);   // toes turned out
   d = vec2(d.x * cos(ang) + d.y * sin(ang), -d.x * sin(ang) + d.y * cos(ang));
   d.x *= dir;
-  float sd = bootD(d) + (h.z - 0.5) * 0.014 + gCrumb;
-  float here = step(h.y, 0.94);   // now and then a print is missing
-  float p = (1.0 - smoothstep(-soft, soft, sd)) * here;
-  float r = exp(-pow((sd - soft * 1.4) / (soft * 1.6 + 0.012), 2.0)) * here;
-  pit = min(pit, -depth * p * (0.85 + 0.3 * h.x));
-  rim = max(rim, depth * 0.3 * r);
-  mark = max(mark, p * (depth / 0.04));
+  float sd = bootD(d) + (h.z - 0.5) * 0.014 + gCrumb * (0.4 + soft * 14.0);
+  float here = step(h.y, 0.95);   // now and then a print is missing
+  float p = (1.0 - smoothstep(-soft, soft * 0.8, sd)) * here;
+  float sole = 0.80 + 0.28 * exp(-pow((d.x + 0.085) / 0.045, 2.0)) + 0.20 * exp(-pow((d.x - 0.05) / 0.05, 2.0));
+  // the scuff: a shallow groove, fading out behind the heel
+  float back = clamp((-0.12 - d.x) / 0.17, 0.0, 1.0);
+  float scuff = (d.x < -0.10 ? 1.0 : 0.0) * (1.0 - back) * (1.0 - smoothstep(0.015, 0.05 + soft * 0.5, abs(d.y))) * step(0.35, h.w) * here;
+  float r = exp(-pow((sd - soft * 1.2) / (soft * 1.5 + 0.010), 2.0)) * here * (0.75 + 0.9 * smoothstep(0.06, 0.16, d.x));
+  pit = min(pit, -depth * max(p * sole * (0.85 + 0.3 * h.x), scuff * 0.4));
+  rim = max(rim, depth * 0.26 * r);
+  mark = max(mark, max(p, scuff * 0.5) * (depth / 0.04));
 }
-// trail detail as a height field in (s, lat); fw is the size of a pixel there, in metres, and
-// ed how far the point is outside the trail's edge
+// Trail detail as a height field in (s, lat); fw is the size of a pixel there, in metres, and ed
+// how far the point is outside the trail's edge. People tread in each other's steps, so the prints
+// run in lines, worn down into two shallow, beaten paths. Between them and along the sides the
+// snow is packed smooth, with the odd old step half filled in.
 float trailHeight(vec2 t, float fw, float ed) {
   float s = t.x, l = t.y;
-  float k = 6.2831853 / 4096.0;
-  float wander = 0.32 * sin(s * k * 32.0) + 0.12 * sin(s * k * 100.0 + 1.0);
   gPrint = 0.0;
   float n1 = sNoise(l, vec2(0.16), 41.0), n2 = sNoise(l, vec2(0.04), 43.0);
   gCrumb = (n2 - 0.5) * 0.03 + (n1 - 0.5) * 0.02;   // crumbled edges of prints
   float e = ed + (n1 - 0.5) * 0.22 + (n2 - 0.5) * 0.06;
   float worn = 1.0 - smoothstep(-0.16, 0.06, e), rim = exp(-(e - 0.04) * (e - 0.04) / 0.035);
-  // the trodden floor
-  float f1 = 1.0 - smoothstep(0.07, 0.22, fw);
   float h = 0.0;
-  if (f1 > 0.0 && worn > 0.0) {
-    vec2 wp = vec2(sNoise(l, vec2(0.64, 0.45), 63.0), sNoise(l, vec2(0.5, 0.6), 64.0)) - 0.5;
-    // people keep to the middle, and some stretches are trodden harder than others
-    float busy = (0.35 + 0.75 * sNoise(l, vec2(1.6, 0.7), 65.0)) * (1.0 - smoothstep(-0.75, 0.05, ed)) + 0.12;
-    float d1 = dents(l, vec2(0.32, 0.23), 61.0, wp * 1.3, busy), d2 = dents(l + 0.07, vec2(0.25, 0.17), 67.0, wp.yx * 1.5, busy);
-    h -= (d1 * 0.040 + d2 * 0.026) * f1;
-    gPrint = max(d1, d2) * 0.45 * f1;
+  vec2 ln = lines(s);
+  float f1 = 1.0 - smoothstep(0.07, 0.22, fw), pf = 1.0 - smoothstep(0.02, 0.075, fw), path = 0.0;
+  if (worn > 0.0) {
+    // the beaten paths, wider and deeper in some places than in others
+    vec2 off = (l - ln) + (sNoise(l, vec2(0.64, 0.9), 63.0) - 0.5) * 0.16, wd = 0.17 + 0.07 * vec2(sNoise(0.3, vec2(1.6, 1.0), 64.0), sNoise(5.3, vec2(1.6, 1.0), 64.0));
+    vec2 on = exp(-off * off / (2.0 * wd * wd));
+    path = max(on.x, on.y * 0.85);
+    h -= path * 0.034 * (1.0 - smoothstep(0.15, 0.4, fw));
+    // packed snow undulates gently, and is rubbed smooth on top
+    h += (sNoise(l, vec2(0.64, 0.32), 66.0) - 0.5) * 0.020 * f1;
+    h += (sNoise(l, vec2(0.32, 0.16), 68.0) - 0.5) * 0.009 * (1.0 - smoothstep(0.05, 0.14, fw)) * (0.4 + 0.6 * path);
   }
-  // sled runners, half filled in places
-  float c = abs(l - wander) - 0.27;
-  float runs = smoothstep(0.62, 0.85, pNoise(vec2(s / 3.2, 0.5), vec2(1280.0, 64.0), 31.0));
-  h -= exp(-c * c / 0.0016) * 0.012 * runs * (0.6 + 0.8 * n1);
-  // fresher boot prints on top, some going each way
-  float pit = 0.0, prim = 0.0, mark = 0.0, pf = 1.0 - smoothstep(0.02, 0.075, fw);
+  if (f1 > 0.0 && worn > 0.0) {
+    // old steps, trodden into each other along the paths and rare between them
+    vec2 wp = vec2(sNoise(l, vec2(0.64, 0.45), 63.0), sNoise(l, vec2(0.5, 0.6), 65.0)) - 0.5;
+    float busy = path * (0.45 + 0.35 * sNoise(l, vec2(1.6, 0.7), 65.0)) + 0.07 + 0.10 * smoothstep(0.55, 0.8, sNoise(l, vec2(2.56, 1.3), 69.0));
+    float d1 = dents(l, vec2(0.32, 0.17), 61.0, wp, busy), d2 = path > 0.15 ? dents(l + 0.07, vec2(0.25, 0.13), 67.0, wp.yx, busy) : 0.0;
+    h -= (d1 * 0.024 + d2 * 0.014) * f1;
+    gPrint = max(d1, d2) * 0.35 * f1;
+  }
+  // a sled pulled down the middle: two narrow runners, half filled in places
+  float c = abs(l - 0.5 * (ln.x + ln.y) - 0.10 * sin(s * TK * 61.0)) - 0.24;
+  float runs = smoothstep(0.50, 0.66, pNoise(vec2(s / 25.6, 0.5), vec2(160.0, 64.0), 31.0)) * (0.55 + 0.6 * n1);
+  float runW = max(0.022, fw * 0.6), runF = 1.0 - smoothstep(0.03, 0.10, fw);
+  h += (-exp(-c * c / (runW * runW)) * 0.015 + exp(-pow((abs(c) - 0.045) / 0.02, 2.0)) * 0.004) * runs * runF;
+  // the fresh prints of five walkers: two and two in each other's steps, and one alone
+  float pit = 0.0, prim = 0.0, mark = 0.0;
   if (pf > 0.0) {
-    walker(t, -0.38 + 0.18 * sin(s * k * 45.0 + 2.0) - wander * 0.3, 0.64, 6400.0, 1.0, 0.042, 0.026, 3.0, pit, prim, mark);
-    walker(t, 0.32 + 0.16 * sin(s * k * 37.0 + 4.0) + wander * 0.2, 0.512, 8000.0, -1.0, 0.032, 0.034, 9.0, pit, prim, mark);
-    walker(t, 0.02 + 0.24 * sin(s * k * 61.0), 0.8, 5120.0, 1.0, 0.028, 0.042, 5.0, pit, prim, mark);
-    h = mix(h, h * 0.35, min(mark, 1.0) * pf) + (pit + prim * (1.0 - min(mark, 1.0))) * pf;
+    walker(t, ln.x, 0.64, 6400.0, 1.0, 0.085, 0.040, 0.016, 3.0, pit, prim, mark);
+    walker(t, ln.x + 0.05, 0.8, 5120.0, 1.0, 0.075, 0.030, 0.026, 5.0, pit, prim, mark);
+    walker(t, ln.y, 0.64, 6400.0, -1.0, 0.09, 0.034, 0.018, 9.0, pit, prim, mark);
+    walker(t, ln.y - 0.04, 0.512, 8000.0, -1.0, 0.065, 0.024, 0.030, 13.0, pit, prim, mark);
+    // a child, wandering from one side to the other, in some stretches
+    float kid = smoothstep(0.45, 0.6, pNoise(vec2(s / 32.0, 4.5), vec2(128.0, 64.0), 33.0));
+    if (kid > 0.0) walker(t, 0.62 * sin(s * TK * 211.0) * (0.6 + 0.4 * sin(s * TK * 83.0)), 0.4, 10240.0, 1.0, 0.06, 0.020 * kid, 0.018, 17.0, pit, prim, mark);
+    h = mix(h, h * 0.45, min(mark, 1.0) * pf) + (pit + prim * (1.0 - min(mark, 1.0))) * pf;
     gPrint = max(gPrint, mark * pf);
   }
   h *= worn;
   gPrint *= worn;
-  // crumbs, loose on the floor and heaped along the broken edge
+  // crumbs, loose along the paths and heaped along the broken edge
   float cr = 1.0 - smoothstep(0.012, 0.035, fw);
-  float loose = worn * 0.45 + rim;
-  h += loose * (n1 - 0.5) * 0.034 * (1.0 - smoothstep(0.05, 0.13, fw));
+  float loose = worn * (0.10 + 0.30 * path) + rim;
+  h += loose * (n1 - 0.5) * 0.030 * (1.0 - smoothstep(0.05, 0.13, fw));
   // loose crumbs, each a little dome
   if (cr > 0.0 && loose > 0.05) {
     float some = smoothstep(0.35, 0.75, sNoise(l, vec2(0.64, 0.5), 72.0));   // in patches
@@ -680,7 +728,41 @@ export function makeKit() {
   starGeo.userData.shared = true;
   const starMat = new THREE.MeshBasicMaterial({ color: COLORS.warm.clone().multiplyScalar(7) });
 
-  const glassMat = new THREE.MeshBasicMaterial({ color: COLORS.warm.clone().multiplyScalar(3.2) });
+  /* ---- lantern glass: old, frosted panes with a flame behind them. The light falls off with how
+     far the line of sight passes from the flame, whose place is fixed (see lantern in flora.js) ---- */
+  const glassMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: U.uTime, uFogDensity: U.uFogDensity },
+    vertexShader: /* glsl */ `
+      uniform float uFogDensity;
+      varying vec3 vP, vC, vN;
+      varying float vFog;
+      void main() {
+        vP = position;
+        vN = normal;
+        vC = (inverse(modelMatrix) * vec4(cameraPosition, 1.0)).xyz;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vFog = exp(-pow(uFogDensity * length(mv.xyz), 2.0));
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      varying vec3 vP, vC, vN;
+      varying float vFog;
+      ${NOISE_GLSL}
+      void main() {
+        vec3 d = normalize(vP - vC), F = vec3(0.0, ${flora.lantern[0].flame.y.toFixed(4)}, 0.0);
+        F.x += 0.003 * sin(uTime * 7.3) * sin(uTime * 1.9);
+        vec3 q = vP - F, e = q - d * dot(q, d);          // from the flame to the line of sight
+        float flick = 0.94 + 0.06 * sin(uTime * 9.1 + 2.0 * sin(uTime * 2.3));
+        e.y *= e.y > 0.0 ? 0.42 : 0.9;                   // a flame is drawn out upward
+        float r = length(e), body = exp(-r * r / 0.00030) * 26.0, halo = 3.4 * exp(-r / 0.034);
+        // frost creeps in from the edges of the panes
+        float up = clamp((vP.y - F.y) / 0.12, -1.0, 1.0), fr = smoothstep(0.35, 0.85, abs(up) * 0.75 + 0.5 * tnNoise(vP * 60.0) * abs(up) + 0.12 * tnNoise(vP * 160.0));
+        float c = mix(body + halo, halo * 0.75 + 0.55, 0.35 + 0.6 * fr) * flick + 0.35;
+        vec3 col = mix(${v3(COLORS.warm)}, vec3(1.0, 0.86, 0.62), clamp(body / 20.0, 0.0, 1.0));
+        gl_FragColor = vec4(col * c * vFog, 1.0);
+      }`,
+  });
 
   return { U, trees, flora, glassMat, sectionMaterials, bulbMat, hazeMat, quad, ornGeo, wireMat, starGeo, starMat };
 }

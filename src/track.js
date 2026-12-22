@@ -236,8 +236,8 @@ export class Track {
       y += b.shoulder * Math.exp(-(sh * sh) / 0.7);
       // the upwind bank grows a lip: a long back that ends in a sharp brink over the trail
       if (b.up > 0) y += 0.2 * b.up * b.lip * smoothstep(-0.06, 0.12, ed) * Math.exp(-Math.max(0, ed - 0.12) / 1.0);
-      // the floor is trampled into humps and hollows
-      if (floor > 0) y += floor * (1 - this.cover) * (0.045 * noise2(s / 0.95, lat / 0.6, sd + 83) + 0.022 * noise2(s / 0.55, lat / 0.4, sd + 89));
+      // the floor is packed into low humps and hollows; the shader wears the paths into it
+      if (floor > 0) y += floor * (1 - this.cover) * (0.032 * noise2(s / 1.4, lat / 0.7, sd + 83) + 0.012 * noise2(s / 0.6, lat / 0.4, sd + 89));
     }
     const open = Math.max(w + 0.6, st.clearHalf);
     y += smoothstep(open, open + 10, a) * fbm2(s / 24, lat / 24, 3, sd + 11) * 1.6;   // rolling ground

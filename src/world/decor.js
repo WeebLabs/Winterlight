@@ -91,7 +91,9 @@ export class Decor {
       const p = item.v.outerPoint(th, y - k * 0.02, new THREE.Vector3());
       if (p) return this.nudge(p.applyMatrix4(item.m), item, 0.02, 0.01);
     }
-    return new THREE.Vector3(0, y, 0).applyMatrix4(item.m);
+    // or tie it round the bare trunk
+    const k = item.v.trunkR(y);
+    return new THREE.Vector3(Math.cos(th) * k, y, Math.sin(th) * k).applyMatrix4(item.m);
   }
 
   // a string of lights hung from point A on tree ta to B on tb, sagging in the middle
@@ -114,7 +116,7 @@ export class Decor {
 
   // a lantern on a post at (s, lat), its arm reaching toward the trail and its head swinging free
   lantern(s, lat) {
-    const sec = this.sec, T = sec.track, L = sec.kit.flora.lantern;
+    const sec = this.sec, T = sec.track, L = sec.kit.flora.lantern[this.r() < 0.6 ? 0 : 1];
     const w = T.worldAt(s, lat), c = T.sample(s), g = Math.sign(lat);
     const m = new THREE.Matrix4().compose(new THREE.Vector3(w.x - sec.ox, w.y, w.z - sec.oz),
       new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(g * c.nz, -g * c.nx) + (this.r() - 0.5) * 0.3), new THREE.Vector3(1, 1, 1));
@@ -128,7 +130,7 @@ export class Decor {
     head.setMatrixAt(0, new THREE.Matrix4());
     head.setColorAt(0, new THREE.Color(1, 0, -1));
     const f = L.flame.clone().add(L.hook).applyMatrix4(m);
-    turn.add(head, new THREE.Mesh(L.glass, sec.kit.glassMat), this.bulb(f, 7, 0.07, null, 2.4, L.flame));
+    turn.add(head, new THREE.Mesh(L.glass, sec.kit.glassMat), this.bulb(f, 2.6, 0.05, null, 6.5, L.flame));
     hang.add(turn);
     sec.group.add(post, hang);
     sec.piles.push({ kind: 'post', s, lat, size: 1 });
@@ -177,18 +179,19 @@ export class Decor {
   }
 
   // a fully dressed tree: lights all over, ornaments, a star, and its glow on the snow
-  christmasTree(item) {
+  // far: it stands deep in the woods, so it has only its lights and a small star
+  christmasTree(item, far = false) {
     const r = this.r, v = item.v, m = item.m, H = item.H;
     const p = new THREE.Vector3();
     for (const t of v.tiers) {
       const circ = TAU * t.R * H * item.wf;
-      const nb = Math.round(circ * 2.1);
+      const nb = Math.round(circ * (far ? 1.7 : 2.1));
       for (let i = 0; i < nb; i++) {
         v.surface(t, r() * TAU, 0.55 + 0.45 * Math.sqrt(r()), true, p).applyMatrix4(m);
         this.nudge(p, item, 0.03, 0.03);
         this.bulb(p, 1.0, 0.05, onTree(p, item));
       }
-      const no = Math.round(circ * 0.6);
+      const no = far ? 0 : Math.round(circ * 0.6);
       for (let i = 0; i < no; i++) {
         v.surface(t, r() * TAU, 0.96, false, p);
         p.y -= t.thick * 0.8;

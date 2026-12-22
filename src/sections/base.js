@@ -20,6 +20,7 @@ const LAT_HALF = [0, 0.17, 0.34, 0.5, 0.66, 0.82, 0.97, 1.12, 1.27, 1.42, 1.57, 
 const ROW = 0.25;       // length of the strip's rows along the trail (m)
 const LATS = [...LAT_HALF.slice(1).reverse().map((x) => -x), ...LAT_HALF];
 const UP = new THREE.Vector3(0, 1, 0);
+const qLean = new THREE.Quaternion(), axis = new THREE.Vector3();
 const q = new THREE.Quaternion(), sc = new THREE.Vector3(), w = {};
 const cc = new THREE.Color(), cp = new THREE.Vector3(), pv = new THREE.Matrix4();
 const frustum = new THREE.Frustum(), sph = new THREE.Sphere();
@@ -172,11 +173,11 @@ export class Section {
   driftAround(o, G, E, ns, nl) {
     if (Math.abs(o.lat) > 16) return;
     const T = this.track, wd = T.windAt(o.s), x = wd.expo, z = o.size, sd = T.seed;
-    const R = o.kind === 'tree' ? Math.max(0.35, z * 0.31) : o.kind === 'boulder' ? z * 0.52 : o.kind === 'shrub' ? z * 0.38 : 0.12;
-    const tail = { tree: 0.24 * Math.min(1, z / 5), boulder: 0.34 * z, shrub: 0.17 * z, post: 0.10 }[o.kind] * (0.25 + 0.75 * x);
-    const long = { tree: 0.9 * R, boulder: 2.4 * z, shrub: 1.3 * z, post: 0.7 }[o.kind] * (0.5 + 0.7 * x);
-    const scoop = { tree: 0.10 * Math.min(1, z / 5), boulder: 0.16 * z, shrub: 0.02, post: 0.05 }[o.kind] * x;
-    const mound = { tree: 0, boulder: 0.05 * z, shrub: 0.11 * z, post: 0.05 }[o.kind];
+    const R = o.kind === 'tree' ? Math.max(0.35, z * 0.31) : o.kind === 'boulder' ? z * 0.52 : o.kind === 'stump' ? z * 0.6 : o.kind === 'log' ? z * 1.1 : o.kind === 'shrub' ? z * 0.38 : 0.12;
+    const tail = { tree: 0.24 * Math.min(1, z / 5), boulder: 0.34 * z, shrub: 0.17 * z, post: 0.10, stump: 0.22 * z, log: 0.35 * z }[o.kind] * (0.25 + 0.75 * x);
+    const long = { tree: 0.9 * R, boulder: 2.4 * z, shrub: 1.3 * z, post: 0.7, stump: 1.5 * z, log: 1.6 * z }[o.kind] * (0.5 + 0.7 * x);
+    const scoop = { tree: 0.10 * Math.min(1, z / 5), boulder: 0.16 * z, shrub: 0.02, post: 0.05, stump: 0.1 * z, log: 0.05 * z }[o.kind] * x;
+    const mound = { tree: 0, boulder: 0.05 * z, shrub: 0.11 * z, post: 0.05, stump: 0.12 * z, log: 0.22 * z }[o.kind];
     const well = o.kind === 'tree' ? wellDepth(z) * (1 - 0.4 * x) : 0, ring = o.kind === 'tree' ? 0.13 * Math.min(1, z / 6) : 0;
     const reach = R * 1.6 + long * 2.2;
     const i0 = Math.max(-1, Math.floor((o.s - reach - this.s0) / ROW)), i1 = Math.min(ns + 1, Math.ceil((o.s + reach - this.s0) / ROW));
@@ -256,17 +257,43 @@ export class Section {
 
   /* ---- trees ---- */
 
-  // a tree standing at (s, lat) on the ground
-  treeItem(s, lat, H, wf, rot, v, lod = 'hi', mat = 'plain', shade = 1) {
+  // A tree standing at (s, lat) on the ground, leaning by `lean` radians. low is how far its
+  // branches reach near the ground, and girth the size of tree the snow around it sees: both
+  // are small for a tree with a bare trunk.
+  treeItem(s, lat, H, wf, rot, v, lod = 'hi', mat = 'plain', shade = 1, lean = 0) {
     this.track.worldAt(s, lat, w);
-    const pos = new THREE.Vector3(w.x - this.ox, w.y - 0.12 - 0.6 * wellDepth(H), w.z - this.oz);
-    const m = new THREE.Matrix4().compose(pos, q.setFromAxisAngle(UP, rot), sc.set(H * wf, H, H * wf));
-    return { s, lat, H, wf, rot, v, lod, mat, shade, pos, m, inv: m.clone().invert(), dead: false, shown: false, lv: -1, prev: -1, t0: 0 };
+    const bare = v.o.base > 0.25, low = bare ? 0.03 * H : 0.33 * H * wf * Math.min(1, v.o.width), girth = bare ? Math.min(H * wf, 2.4) : H * wf * Math.min(1, v.o.width);
+    const pos = new THREE.Vector3(w.x - this.ox, w.y - 0.12 - 0.6 * wellDepth(girth), w.z - this.oz);
+    q.setFromAxisAngle(UP, rot);
+    if (lean) q.premultiply(qLean.setFromAxisAngle(axis.set(Math.cos(rot * 3.7), 0, Math.sin(rot * 3.7)), lean));
+    const m = new THREE.Matrix4().compose(pos, q, sc.set(H * wf, H, H * wf));
+    return { s, lat, H, wf, rot, v, lod, mat, shade, pos, m, inv: m.clone().invert(), low, girth, dead: false, shown: false, lv: -1, prev: -1, t0: 0 };
+  }
+
+  // What grows at (s, lat). The forest changes from place to place: thickets of spruce, stands of
+  // tall pines with little under them, so that one sees in between their trunks, and mixed
+  // woods. Old, thin, broken and dead trees are scattered through them all. Returns how dense
+  // the trees are and the odds of each kind.
+  standAt(s, lat) {
+    const k = fbm2(s / 58, lat / 46, 2, this.track.seed + 19);
+    const pines = smoothstep(0.02, 0.3, k), thick = smoothstep(-0.08, -0.4, k);
+    return {
+      pines, density: lerp(1, 0.5, pines) * lerp(1, 1.25, thick),
+      odds: { pine: 0.07 + 0.55 * pines, high: 0.15 * (1 + 0.5 * pines), thin: 0.1, broken: 0.035, slim: 0.2 * (1 - 0.6 * pines), forest: (0.42 + 0.3 * thick) * (1 - 0.72 * pines) },
+    };
+  }
+  // How open the woods are beside the trail, 0 to 1: every so often the trees stand back on one
+  // side, and one sees across a small clearing into the forest behind it.
+  gladeAt(s, lat) {
+    const side = lat > 0 ? 9.5 : 21.5, n = noise2(s / 15, side, this.track.seed + 7), a = Math.abs(lat);
+    const far = 13 + 8 * noise2(s / 21, side + 4, this.track.seed + 8);
+    return smoothstep(0.02, 0.42, n) * (1 - smoothstep(far, far + 5, a));
   }
 
   // Scatter trees on a jittered grid keyed to absolute cells, so sections share no cells and
   // the forest has no seams. Trees near the trail are kept short enough that their lowest
-  // branches stay off it, which also puts the smaller trees in front.
+  // branches stay off it, which also puts the smaller trees in front; those with bare trunks may
+  // stand beside it at any height.
   scatterTrees(seed = this.track.seed) {
     const T = this.track, kit = this.kit, out = [];
     const bands = [
@@ -280,83 +307,153 @@ export class Section {
         for (let side = -1; side <= 1; side += 2) {
           for (let k = 0; k < nl; k++) {
             const key = (side > 0 ? k : -1 - k) * 16 + b.cs;
-            const h = (n) => hash2(i, key * 8 + n, seed);
+            const h = (n) => hash2(i, key * 16 + n, seed);
             const s = (i + 0.1 + 0.8 * h(0)) * b.cs;
             const a = b.a0 + (k + 0.1 + 0.8 * h(1)) * b.cl;
             const st = T.styleAt(s);
             const clear = Math.max(st.trailHalf + 1.7, st.clearHalf);
             if (a < clear) continue;
-            const patch = fbm2(s / 45, (side * a) / 45, 2, seed + 5);   // glades and thickets
-            const p = st.density * smoothstep(clear, clear + 4, a) * clamp(0.62 + 0.75 * patch, 0.06, 1);
+            const patch = fbm2(s / 45, (side * a) / 45, 2, seed + 5), stand = this.standAt(s, side * a);
+            const p = st.density * smoothstep(clear, clear + 4, a) * clamp(0.62 + 0.75 * patch, 0.06, 1) * stand.density * (1 - 0.94 * this.gladeAt(s, side * a));
             if (h(2) > p) continue;
-            const wf = 0.85 + 0.3 * h(4);
-            let H = a < clear + 7 ? lerp(3.5, 11, Math.pow(h(3), 0.8)) : lerp(6, 17, h(3));
-            H = Math.min(H, (a - st.trailHalf - 0.8) / (0.33 * wf));
-            if (H < 1.2) continue;
-            const list = H < 2.8 ? kit.trees.sapling : kit.trees.forest;
+            let pickAt = h(9) * Object.values(stand.odds).reduce((x, y) => x + y, 0), kind = 'forest';
+            for (const [name, odd] of Object.entries(stand.odds)) { if ((pickAt -= odd) <= 0) { kind = name; break; } }
+            const wf = 0.85 + 0.3 * h(4), tall = kind === 'pine' || kind === 'high';
+            let H;
+            if (tall) H = lerp(11, 18.5, h(3));
+            else {
+              const list = kit.trees[kind], width = Math.min(1, list[0].o.width);
+              H = a < clear + 7 ? lerp(3.5, 11, Math.pow(h(3), 0.8)) : lerp(6, 17, h(3));
+              H = Math.min(H * (kind === 'slim' ? 1.12 : 1), (a - st.trailHalf - 0.8) / (0.33 * wf * width));
+              if (H < 1.2) continue;
+              if (H < 3 || (kind !== 'slim' && H < 5)) kind = H < 2.8 ? 'sapling' : 'forest';
+            }
+            const list = kit.trees[kind];
             const v = list[Math.floor(h(6) * list.length) % list.length];
-            out.push(this.treeItem(s, side * a, H, wf, h(5) * TAU, v, b.lod, 'plain', 0.85 + 0.25 * h(7)));
+            const lean = 0.03 * h(8) + (h(10) < 0.08 ? 0.07 * h(11) : 0);
+            out.push(this.treeItem(s, side * a, H, wf, h(5) * TAU, v, b.lod, 'plain', 0.85 + 0.25 * h(7), lean));
           }
         }
       }
     }
-    // young firs along the trail edge
+    // young firs along the trail edge, and out in the clearings
     const i0 = Math.round(this.s0 / 3), i1 = Math.round(this.s1 / 3);
     for (let i = i0; i < i1; i++) {
       for (let side = -1; side <= 1; side += 2) {
-        const h = (n) => hash2(i, side * 97 + n, seed + 3);
-        const s = (i + h(0)) * 3, st = T.styleAt(s);
-        if (h(1) > 0.22 * st.density) continue;
-        const clear = Math.max(st.trailHalf + 1.7, st.clearHalf);
-        const a = clear - 0.6 + h(2) * 3.5;
-        const wf = 0.9 + 0.3 * h(4);
-        const H = Math.min(0.7 + h(3) * 1.9, (a - st.trailHalf - 0.3) / (0.36 * wf));
-        if (H < 0.5) continue;
-        const v = kit.trees.sapling[Math.floor(h(5) * 2) % 2];
-        out.push(this.treeItem(s, side * a, H, wf, h(6) * TAU, v, 'hi', 'plain', 0.9 + 0.2 * h(7)));
+        for (let k = 0; k < 2; k++) {
+          const h = (n) => hash2(i, side * 97 + k * 331 + n, seed + 3);
+          const s = (i + h(0)) * 3, st = T.styleAt(s);
+          const clear = Math.max(st.trailHalf + 1.7, st.clearHalf);
+          const a = clear - 0.6 + h(2) * (k ? 15 : 3.5);
+          if (h(1) > (k ? 0.34 * this.gladeAt(s, side * a) : 0.2) * st.density) continue;
+          const wf = 0.9 + 0.3 * h(4);
+          const H = Math.min(0.7 + h(3) ** 1.5 * (k ? 3 : 2.1), (a - st.trailHalf - 0.3) / (0.36 * wf));
+          if (H < 0.5) continue;
+          const v = kit.trees.sapling[Math.floor(h(5) * 2) % 2];
+          out.push(this.treeItem(s, side * a, H, wf, h(6) * TAU, v, 'hi', 'plain', 0.9 + 0.2 * h(7), 0.06 * h(8)));
+        }
       }
     }
     return out;
   }
 
-  // Undergrowth and bare trees between the spruces: frosted shrubs thickest along the edge of
-  // the trail, a boulder here and there, and loose groups of birches. They take the baked light
-  // but are too thin to cast shadows in it.
+  // What grows, stands and lies between the trees: shrubs of several kinds, thickest along the
+  // edge of the trail, tufts of dead grass, boulders with smaller ones around them, stumps, fallen
+  // trunks, dead trees, and loose groups of birches. They take the baked light but are too thin
+  // to cast shadows in it.
   scatterFlora(items, seed = this.track.seed) {
     const T = this.track, F = this.kit.flora, sets = new Map(), c = new THREE.Color();
-    const put = (geo, s, lat, size, sy, rot, shade, sink, flex) => {
-      T.worldAt(s, lat, w);
-      const m = new THREE.Matrix4().compose(new THREE.Vector3(w.x - this.ox, w.y - sink, w.z - this.oz), q.setFromAxisAngle(UP, rot), sc.set(size, sy, size));
+    const push = (geo, m, shade, flex) => {
       if (!sets.has(geo)) sets.set(geo, []);
       sets.get(geo).push([m, shade, flex]);
     };
-    // is there room for something of radius rad here, clear of the spruces' lower branches?
-    const free = (s, lat, rad, tuck) => !items.some((it) => !it.dead && Math.hypot(it.s - s, it.lat - lat) < it.H * it.wf * 0.33 * tuck + rad);
+    const put = (list, h, s, lat, size, sy, rot, shade, sink, flex, lean = 0) => {
+      T.worldAt(s, lat, w);
+      q.setFromAxisAngle(UP, rot);
+      if (lean) q.premultiply(qLean.setFromAxisAngle(axis.set(Math.cos(rot * 2.3), 0, Math.sin(rot * 2.3)), lean));
+      push(list[Math.floor(h * list.length) % list.length], new THREE.Matrix4().compose(new THREE.Vector3(w.x - this.ox, w.y - sink, w.z - this.oz), q, sc.set(size, sy, size)), shade, flex);
+    };
+    // is there room for something of radius rad here, clear of the trees' lower branches?
+    const solid = [];
+    const free = (s, lat, rad, tuck) => !items.some((it) => !it.dead && Math.hypot(it.s - s, it.lat - lat) < it.low * tuck + rad)
+      && !solid.some((o) => Math.hypot(o[0] - s, o[1] - lat) < o[2] + rad * 0.6);
     const i0 = Math.round(this.s0 / 2), i1 = Math.round(this.s1 / 2);
     for (let i = i0; i < i1; i++) {
       for (let side = -1; side <= 1; side += 2) {
         const h = (n) => hash2(i, side * 211 + n, seed + 61);
-        for (let k = 0; k < 3; k++) {
-          const s = (i + h(k * 9)) * 2, st = T.styleAt(s), clear = Math.max(st.trailHalf + 1.7, st.clearHalf);
-          const a = clear - 0.7 + h(k * 9 + 1) * [3, 8, 18][k];
-          const thick = 0.55 + 1.0 * fbm2(s / 16, (side * a) / 16, 2, seed + 71);
-          if (h(k * 9 + 2) > thick * st.density) continue;
-          const size = Math.min(0.7 + 1.3 * h(k * 9 + 3) ** 1.6, (a - st.trailHalf) * 0.85);
-          if (size < 0.35 || !free(s, side * a, 0.2 * size, 0.8)) continue;
-          put(F.shrub[Math.floor(h(k * 9 + 4) * 4) % 4], s, side * a, size, size * (0.75 + 0.35 * h(k * 9 + 5)), h(k * 9 + 6) * TAU, 1.0 + 0.35 * h(k * 9 + 7), 0.04, 2.2);
-          this.piles.push({ kind: 'shrub', s, lat: side * a, size });
-        }
         const s = (i + h(40)) * 2, st = T.styleAt(s), clear = Math.max(st.trailHalf + 1.7, st.clearHalf);
-        if (h(41) < 0.07 * st.density) {
-          const size = 0.5 + 1.1 * h(42) ** 2, a = clear - 0.8 + size * 0.5 + h(43) * 7;
+        // boulders, the big ones with smaller ones broken off around them
+        if (h(41) < 0.09 * st.density) {
+          const size = 0.45 + 1.7 * h(42) ** 2.2, a = clear - 0.8 + size * 0.55 + h(43) * 9;
           if (free(s, side * a, size * 0.4, 0.7)) {
-            put(F.boulder[Math.floor(h(44) * 3) % 3], s, side * a, size, size * (0.8 + 0.3 * h(45)), h(46) * TAU, 1, size * 0.12, 0);
-            this.piles.push({ kind: 'boulder', s, lat: side * a, size });
+            const n = size > 0.8 ? 1 + Math.floor(h(47) * 3) : h(47) < 0.4 ? 1 : 0;
+            for (let k = 0; k <= n; k++) {
+              const z = k ? size * (0.22 + 0.3 * h(130 + k)) : size, th = h(134 + k) * TAU, d = k ? size * 0.5 + z * (0.3 + 0.5 * h(138 + k)) : 0;
+              const s2 = s + Math.cos(th) * d, a2 = a + Math.sin(th) * d;
+              if (k && a2 < clear - 0.9) continue;
+              put(F.boulder, h(44 + k * 5), s2, side * a2, z, z * (0.85 + 0.35 * h(45 + k * 5)), h(46 + k * 5) * TAU, 1, z * 0.14, 0, 0.2 * h(142 + k));
+              this.piles.push({ kind: 'boulder', s: s2, lat: side * a2, size: z });
+              solid.push([s2, side * a2, z * 0.45]);
+            }
+          }
+        }
+        // stumps
+        if (h(60) < 0.05 * st.density) {
+          const a = clear + 0.1 + h(61) ** 1.5 * 12, size = 0.45 + 0.5 * h(62);
+          if (free(s, side * a, size * 0.5, 0.9)) {
+            put(F.stump, h(63), s, side * a, size, size * (0.6 + 0.6 * h(64)), h(65) * TAU, 1, 0.02, 0, 0.1 * h(66));
+            this.piles.push({ kind: 'stump', s, lat: side * a, size });
+            solid.push([s, side * a, size * 0.5]);
+          }
+        }
+        // fallen trunks, lying more or less along the trail
+        if (h(70) < 0.032 * st.density) {
+          const L = 4 + 5 * h(71), turn = (h(72) - 0.5) * 1.7 + (h(73) < 0.5 ? Math.PI : 0), ds = Math.cos(turn) * L / 2, da = Math.sin(turn) * L / 2;
+          const a = clear + 0.5 + Math.abs(da) + h(74) * 9;
+          const end = (k) => [s + ds * k, side * a + da * k];
+          if ([-1, -0.5, 0, 0.5, 1].every((k) => free(...end(k), 0.25, 0.75))) {
+            const P = [-1, 1].map((k) => { T.worldAt(...end(k), w); return new THREE.Vector3(w.x - this.ox, w.y, w.z - this.oz); });
+            T.worldAt(s, side * a, w);
+            const dir = P[1].clone().sub(P[0]).normalize(), z = new THREE.Vector3().crossVectors(dir, UP).normalize(), y = new THREE.Vector3().crossVectors(z, dir);
+            const mid = P[0].add(P[1]).multiplyScalar(0.5);
+            mid.y = Math.max(mid.y, w.y - 0.05) - 0.015 * L * h(75);
+            const m = new THREE.Matrix4().makeBasis(dir, y, z).scale(sc.set(L, L, L)).setPosition(mid);
+            push(F.log[Math.floor(h(76) * 3) % 3], m, 1, 0);
+            for (let k = -0.9; k <= 0.9; k += 0.45) { const [ls, ll] = end(k); this.piles.push({ kind: 'log', s: ls, lat: ll, size: L * 0.07 }); solid.push([ls, ll, L * 0.12]); }
+          }
+        }
+        // dead trees still standing
+        if (h(80) < 0.05 * st.density) {
+          const a = clear + 0.6 + h(81) * 18, H = 4 + 6.5 * h(82);
+          if (free(s, side * a, 0.4, 0.8)) {
+            put(F.snag, h(83), s, side * a, H, H, h(84) * TAU, 1, 0.1, 0.35, 0.02 + 0.12 * h(85) ** 2);
+            this.piles.push({ kind: 'post', s, lat: side * a, size: 1 });
+            solid.push([s, side * a, 0.3]);
           }
         }
         if (h(50) < 0.30 * st.density * smoothstep(0.0, 0.35, fbm2(s / 30, side * 5, 2, seed + 83) + 0.12)) {
           const a = clear + 0.6 + h(51) ** 1.4 * 22, H = 7 + 7 * h(52);
-          if (free(s, side * a, 0.3, 0.55)) put(F.birch[Math.floor(h(53) * 4) % 4], s, side * a, H, H, h(54) * TAU, 0.9 + 0.2 * h(55), 0.15, 1.5) || this.piles.push({ kind: 'post', s, lat: side * a, size: 1 });
+          if (free(s, side * a, 0.3, 0.55)) {
+            put(F.birch, h(53), s, side * a, H, H, h(54) * TAU, 0.9 + 0.2 * h(55), 0.15, 1.5);
+            this.piles.push({ kind: 'post', s, lat: side * a, size: 1 });
+          }
+        }
+        for (let k = 0; k < 4; k++) {
+          const s = (i + h(k * 9)) * 2, st = T.styleAt(s), clear = Math.max(st.trailHalf + 1.7, st.clearHalf);
+          const a = clear - 0.7 + h(k * 9 + 1) * [3, 8, 18, 7][k], lat = side * a;
+          const thick = 0.45 + 1.0 * fbm2(s / 16, lat / 16, 2, seed + 71);
+          if (h(k * 9 + 2) > thick * st.density) continue;
+          // each patch of ground favours one kind over the others
+          const n = fbm2(s / 11, lat / 11 + 40, 2, seed + 73) + 0.5 * (h(k * 9 + 8) - 0.5), kind = n > 0.24 ? 'grass' : n > 0.0 ? 'snowBush' : n > -0.27 || h(k + 120) < 0.55 ? 'shrub' : 'berry';
+          const big = { grass: 0.65, snowBush: 0.95, shrub: 0.9, berry: 1.15 }[kind];
+          const size = Math.min((0.7 + 1.3 * h(k * 9 + 3) ** 1.6) * big, (a - st.trailHalf) * 0.85);
+          if (size < 0.3 || !free(s, lat, 0.2 * size, 0.8)) continue;
+          const count = kind === 'grass' ? 1 + Math.floor(h(k + 124) * 3) : 1;
+          for (let g = 0; g < count; g++) {
+            const s2 = s + (g ? (h(150 + k * 6 + g) - 0.5) * 0.9 : 0), l2 = lat + (g ? side * h(170 + k * 6 + g) * 0.6 : 0);
+            put(F[kind], h(k * 9 + 4 + g * 7), s2, l2, size * (1 - 0.2 * g), size * (1 - 0.2 * g) * (0.75 + 0.35 * h(k * 9 + 5)), h(k * 9 + 6 + g) * TAU, 0.85 + 0.35 * h(k * 9 + 7), kind === 'snowBush' ? 0.08 * size : 0.04, kind === 'snowBush' ? 1 : 2.2);
+          }
+          this.piles.push({ kind: 'shrub', s, lat, size: kind === 'grass' ? size * 0.5 : size });
         }
       }
     }
@@ -372,7 +469,7 @@ export class Section {
   // to the lightest. A few times a second each section sorts its trees between them by distance,
   // and leaves out trees outside the view or lost in the fog.
   addTrees(items) {
-    for (const it of items) if (!it.dead) this.piles.push({ kind: 'tree', s: it.s, lat: it.lat, size: it.H * it.wf });
+    for (const it of items) if (!it.dead) this.piles.push({ kind: 'tree', s: it.s, lat: it.lat, size: it.girth });
     const groups = new Map();
     for (const it of items) {
       if (it.dead) continue;
@@ -451,6 +548,7 @@ export class Section {
       }
       set.lods.forEach((m, l) => {
         m.count = n[l];
+        m.visible = n[l] > 0;
         if (n[l]) { m.instanceMatrix.needsUpdate = true; m.instanceColor.needsUpdate = true; }
       });
     }

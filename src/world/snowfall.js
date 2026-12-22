@@ -321,7 +321,7 @@ export class Powder {
         p.copy(o).addScaledVector(ray.direction, t);
         const u = (p.y - it.pos.y) / it.H;
         if (u < 0 || u > 1.02) continue;
-        if (Math.hypot(p.x - it.pos.x, p.z - it.pos.z) < it.H * it.wf * it.v.o.width * (0.33 * (1 - u) + 0.03)) { best = { sec, it, u }; bd = t; }
+        if (Math.hypot(p.x - it.pos.x, p.z - it.pos.z) < it.H * it.wf * Math.max(0.05, u < it.v.o.base - 0.05 || u > it.v.o.snap ? 0 : it.v.crownR((u - it.v.o.base) / (0.93 - it.v.o.base)))) { best = { sec, it, u }; bd = t; }
       }
     }
     return best;

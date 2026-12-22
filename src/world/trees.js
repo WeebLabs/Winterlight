@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { rng, clamp, TAU } from '../util.js';
+import { rng, clamp, smoothstep, TAU } from '../util.js';
 import { COLORS } from '../config.js';
 
 /*
-  A procedural snow-laden spruce, built once per variant in unit height (scaled per instance).
+  Procedural snow-laden conifers, built once per variant in unit height (scaled per instance).
 
   The crown is a stack of loose whorls of drooping boughs. A bough is a limb that arches out and
   down, with sprigs growing forward from both sides of it and a few hanging below. Up close
@@ -246,23 +246,38 @@ export class Parts {
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
+export const BARK = 1.06, STONE = 1.12;   // kinds of plain surface the shader gives a texture (see treeShader in kit.js)
 
+/*
+  One tree, one unit tall, at every level of detail. Beside the shape of a healthy spruce, the
+  options can make other trees:
+  - round: 0 for a spruce's cone, 1 for the short, rounded crown of an old pine;
+  - rise: how far the boughs climb, as a fraction of their length, and droop: how much they arch;
+  - bare: the part of each bough next to the trunk that has no needles;
+  - miss: how many of the boughs have been lost;
+  - snap: the height at which the trunk has broken off (1: it is whole);
+  - stubs: dead twigs left on the bare trunk under the crown;
+  - trunk: its radius at the foot;
+  - core: whether the whorls have the dark inside that hides the trunk;
+  - dens: how much light the crown stops, for the bake.
+*/
+const DEFAULTS = { round: 0, rise: 0, droop: 1, bare: 0, miss: 0, snap: 1, stubs: 0, trunk: 0.022, core: true, dens: 1 };
 export class FirVariant {
   constructor(seed, o) {
     this.id = nextId++;
-    this.o = o;
+    this.o = o = { ...DEFAULTS, ...o };
     const r = rng(seed);
     const T = o.tiers;
     this.tiers = [];
     for (let i = 0; i < T; i++) {
       const u = i / (T - 1);
       const ha = o.base + (0.93 - o.base) * Math.pow(u, 0.9) + (r() - 0.5) * 0.012;
-      const R = o.width * (0.33 * Math.pow(1 - u, 0.95) + 0.03) * (1 + (r() - 0.5) * 0.14);
+      const R = this.crownR(u) * (1 + (r() - 0.5) * 0.14);
       const J = new Float32Array(JN);
       for (let j = 0; j < JN; j++) J[j] = (r() - 0.5) * o.ragged;
       const t = {
         ha, R,
-        droop: R * (0.42 + r() * 0.2),
+        droop: R * (0.42 + r() * 0.2) * o.droop,
         cap: 0.006 + R * 0.04,
         thick: 0.012 + R * 0.075,
         K: Math.max(4, Math.round(o.lobes + (r() - 0.5) * 3 - u * 2)),
@@ -272,12 +287,23 @@ export class FirVariant {
         snow: clamp(o.snow * (0.7 + r() * 0.4), 0, 1.15),
         nb: Math.max(4, Math.round(4.5 + R * 24 * o.branchy)),
       };
-      this.tiers.push(t);
+      if (ha < o.snap - 0.02) this.tiers.push(t);
     }
+    // dead twigs on the trunk below the crown
+    const rs = rng(seed + 11);
+    this.stubs = Array.from({ length: o.stubs }, () => ({
+      y: 0.07 + (o.base + 0.12 - 0.07) * Math.sqrt(rs()), th: rs() * TAU, len: 0.018 + 0.06 * rs() ** 1.5, tilt: 0.25 - 0.75 * rs(), k: rs(),
+    }));
     this.layout(seed);
     this.geos = LODS.map((L) => this.build(L));   // from the fullest to the lightest
   }
 
+  // the crown's reach at u, from 0 at its lowest whorl to 1 at its tip (gi.js has the same)
+  crownR(u) {
+    const o = this.o, k = clamp(u, 0, 1);
+    return o.width * ((0.33 * Math.pow(1 - k, 0.95) + 0.03) * (1 - o.round) + (0.05 + 0.15 * Math.pow(Math.sin(Math.PI * (0.12 + 0.78 * k)), 0.8)) * o.round);
+  }
+  trunkR(y) { return this.o.trunk * (1 - 0.8 * Math.min(1, y)) + 0.012 * Math.exp(-y * 45) * (this.o.trunk / 0.022); }
   // multiplier on a whorl's reach around its rim: broad lobes plus ragged jitter
   rimScale(t, th) {
     const a = (((th / TAU) % 1) + 1) % 1 * JN;
@@ -294,7 +320,7 @@ export class FirVariant {
   branchY(t, dr, rf) {
     const rr = Math.min(rf, 1.1);
     return t.ha + t.cap - (dr + t.cap) * Math.pow(Math.min(rr, 1), 1.35)
-      + dr * 0.18 * Math.max(0, rr - 0.8) / 0.3 * Math.max(0, rr - 0.8) / 0.3;
+      + dr * 0.18 * Math.max(0, rr - 0.8) / 0.3 * Math.max(0, rr - 0.8) / 0.3 + t.R * this.o.rise * rr;
   }
   // point on the upper surface of whorl t, at angle th and radial fraction rf
   surface(t, th, rf, snowy, out) {
@@ -325,10 +351,11 @@ export class FirVariant {
       const nb = t.nb, spacing = TAU / nb;
       // card half-width at the tip, as a fraction of R: neighbours overlap at the outside
       const w = Math.min(0.6, (spacing / 2) * 1.3);
-      const gap = 0.9 / this.tiers.length;   // height between whorls
+      const o = this.o, gap = Math.min(0.9, 1.08 * (0.93 - o.base)) / o.tiers;   // height between whorls
       const ns = Math.min(16, Math.round(5 + t.R * 38));   // side sprigs per bough
       const list = [];
       for (let b = 0; b < nb; b++) {
+        if (o.miss && r() < o.miss) continue;
         const th = t.ph + (b + (r() - 0.5) * 0.45) * spacing;
         const br = {
           th, w,
@@ -344,7 +371,7 @@ export class FirVariant {
           clumps: [],
         };
         if (t.snow > 0.05) {
-          const p0 = 0.08 + 0.1 * r(), p1 = br.tip * (0.62 + 0.25 * r());
+          const p0 = Math.max(0.08, o.bare) + 0.1 * r(), p1 = br.tip * (0.62 + 0.25 * r());
           const depth = this.snowDepth(t) * (0.75 + 0.5 * r());
           const seg = (p1 - p0) / CLUMPS;
           for (let c = 0; c < CLUMPS; c++) {
@@ -365,6 +392,7 @@ export class FirVariant {
         // the sprigs: all of BOUGH's on a big bough, and fewer, wider ones on a small one
         for (let i = 0; i < ns; i++) {
           const b = BOUGH[Math.floor(((i + 0.5) / ns) * 16)];
+          if (b.u0 < o.bare) continue;
           const q = sprig(b, Math.min(1.5, Math.sqrt(16 / ns)), {});
           if (b.u0 < 0.9 && r() < 0.45 + 0.6 * t.snow) q.snow = this.snowDepth(t) * (0.45 + 0.45 * r());
           br.sprigs.push(q);
@@ -374,7 +402,7 @@ export class FirVariant {
         // sprays hanging under the limb, and a smaller bough between this one and the next, a
         // little lower: the fillers
         for (let i = 0; i < Math.round(ns / 4); i++) {
-          const u = 0.3 + 0.6 * r();
+          const u = Math.max(0.3, o.bare) + (0.9 - Math.max(0.3, o.bare)) * r();
           br.sprigs.push(sprig({ u0: u, v0: (r() - 0.5) * 0.5, u1: u + 0.1, v1: (r() - 0.5) * 0.9 }, 1.2, { hang: 0.45 + 0.3 * r(), roll: (r() - 0.5) * 3, fill: true }));
         }
         br.fill = {
@@ -383,7 +411,10 @@ export class FirVariant {
           sprigs: [], clumps: [],
         };
         const nf = Math.max(3, Math.round(ns * 0.45));
-        for (let i = 0; i < nf; i++) br.fill.sprigs.push(sprig(BOUGH[Math.floor(((i + 0.5) / nf) * 16)], Math.min(1.7, Math.sqrt(16 / nf)), { fill: true }));
+        for (let i = 0; i < nf; i++) {
+          const b = BOUGH[Math.floor(((i + 0.5) / nf) * 16)];
+          if (b.u0 >= o.bare) br.fill.sprigs.push(sprig(b, Math.min(1.7, Math.sqrt(16 / nf)), { fill: true }));
+        }
         br.fill.sprigs.push(sprig(BOUGH[16], 1.2, { fill: true }));
         list.push(br);
       }
@@ -392,6 +423,7 @@ export class FirVariant {
   }
 
   build(L) {
+    const o = this.o, level = LODS.indexOf(L);
     const cards = new Parts(), snow = new Parts(), plain = new Parts();
     const P = new THREE.Vector3(), v = new THREE.Vector3(), n = new THREE.Vector3();
     const side = new THREE.Vector3(), rad = new THREE.Vector3(), lift = new THREE.Vector3();
@@ -421,7 +453,7 @@ export class FirVariant {
       const start = cards.count, S = L.along, C = L.across;
       for (let i = 0; i <= S; i++) {
         // with two segments, the joint goes where it best follows the droop and the tip's upturn
-        const u = S === 2 && L.joint ? [0, L.joint, 1][i] : i / S;
+        const u = o.bare + (1 - o.bare) * (S === 2 && L.joint ? [0, L.joint, 1][i] : i / S);
         col.copy(COLORS.needle).multiplyScalar(br.shade * depth(u));
         for (let k = 0; k < C; k++) {
           const x = (k / (C - 1)) * 2 - 1;
@@ -538,7 +570,7 @@ export class FirVariant {
         aim(br);
         if (L.sprigs) for (const q of br.sprigs) sprig(t, br, q);
         else card(t, br);
-        if (L.limb) limb(t, br);
+        if (L.limb || (o.bare && level < 3)) limb(t, br);
         if (L.merge && br.clumps.length) {
           const c0 = br.clumps[0], c1 = br.clumps[br.clumps.length - 1];
           clump(t, br, {
@@ -554,6 +586,7 @@ export class FirVariant {
         }
       }
       // the dark core of the whorl: a drooping cone well inside the tips, with a ragged rim
+      if (!o.core) return;
       const C = L.core, start = plain.count;
       for (let k = 0; k <= 1; k++) {
         for (let j = 0; j < C; j++) {
@@ -574,7 +607,8 @@ export class FirVariant {
 
     // the leader: a few short, upright sprays that close the crown to a point
     col.copy(COLORS.needle);
-    for (let k = 0; k < 3; k++) {
+    const tip = o.snap === 1 && o.round < 0.5;
+    for (let k = 0; k < 3 && tip; k++) {
       const th = (k / 3) * Math.PI + 0.4, cs = Math.cos(th), sn = Math.sin(th), start = cards.count;
       for (let i = 0; i <= 2; i++) {
         const f = i / 2, hw = 0.017 * (1 - f * 0.82);
@@ -587,11 +621,56 @@ export class FirVariant {
       cards.grid(start, 3, 2);
     }
 
+    // The trunk, flared at the foot. An old pine's bark turns from grey to a flaking orange brown
+    // up the stem. A broken one ends in splinters.
+    {
+      const seen = o.base > 0.14, rings = seen ? [0, 0.02, 0.06, 0.2, 0.45, 0.7, 0.92] : [0, 0.05, 0.92], sides = seen ? [12, 9, 6, 5, 4][level] : 6, start = plain.count;
+      for (const y0 of rings) {
+        const y = Math.min(y0, o.snap), tr = this.trunkR(y);
+        col.copy(COLORS.bark).lerp(COLORS.pine, o.round * smoothstep(0.12, 0.5, y));
+        for (let k = 0; k <= sides; k++) {
+          const a = (k / sides) * TAU, jag = y0 >= o.snap && level < 3 ? 0.05 * Math.abs(Math.sin(k * 2.7 + 1)) : 0;
+          v.set(Math.cos(a) * tr, y - 0.01 + jag, Math.sin(a) * tr);
+          plain.vert(v, n.set(Math.cos(a), 0, Math.sin(a)), col, 0, 0, 0, BARK);
+        }
+      }
+      plain.grid(start, rings.length, sides + 1);
+      // snow banked against the foot of a bare trunk, a little higher on some sides
+      if (o.base > 0.25 && level < 3) {
+        const s0 = snow.count, S = level ? 9 : 14, foot = [[0.9, 0.026, 1], [1.25, 0.0225, 0.9], [1.8, 0.0165, 0.75], [3.1, 0.0, 0.4]];
+        for (const [f, y, crest] of foot) {
+          for (let k = 0; k <= S; k++) {
+            const a = (k % S) / S * TAU, up = 0.0032 * Math.sin(a + o.trunk * 900) + 0.0013 * Math.sin(a * 3 + 1), tr = this.trunkR(0.02) * f * (1 + 0.12 * Math.sin(a * 2 + 2));
+            v.set(Math.cos(a) * tr, y + up * (1.2 - f / 2.9), Math.sin(a) * tr);
+            snow.vert(v, n.set(Math.cos(a) * 0.6, 1, Math.sin(a) * 0.6).normalize(), COLORS.snow, 0, 0, 1, 2 + crest);
+          }
+        }
+        for (let i = 0; i < foot.length - 1; i++) for (let k = 0; k < S; k++) {
+          const A = s0 + i * (S + 1) + k, B = A + S + 1;
+          snow.i.push(A, A + 1, B, A + 1, B + 1, B);
+        }
+      }
+      for (const st of this.stubs) {
+        if (level > 2 || (level === 2 && st.k > 0.35) || st.y > o.snap) continue;
+        const s0 = plain.count, tr = this.trunkR(st.y) * 0.8, r0 = 0.0011 + st.len * 0.012;
+        rad.set(Math.cos(st.th), 0, Math.sin(st.th)); side.set(-rad.z, 0, rad.x);
+        for (let i = 0; i <= 2; i++) {
+          const f = i / 2;
+          P.copy(rad).multiplyScalar(tr + st.len * f);
+          P.y = st.y + st.len * st.tilt * f - st.len * 0.25 * f * f;
+          for (let k = 0; k <= 3; k++) {
+            const a = (k / 3) * TAU + 0.5;
+            n.copy(side).multiplyScalar(Math.cos(a)).addScaledVector(UP, Math.sin(a));
+            v.copy(P).addScaledVector(n, r0 * (1 - 0.75 * f));
+            plain.vert(v, n, n.y > 0.5 ? COLORS.snow : COLORS.bark, 0, 0, 0, 1);
+          }
+        }
+        plain.grid(s0, 3, 4);
+      }
+    }
     const parts = [cards.geometry(false), snow.geometry(false), plain.geometry(false)];
-    // trunk and leader
-    const trunk = new THREE.CylinderGeometry(0.004, 0.022, 0.92, 7, 1, true).translate(0, 0.46, 0);
     const spire = new THREE.ConeGeometry(0.004, 0.07, 6, 1, true).translate(0, 0.945, 0);
-    for (const [g, c] of [[trunk, COLORS.bark], [spire, COLORS.needleRim]]) {
+    for (const [g, c] of tip ? [[spire, COLORS.needleRim]] : []) {
       g.deleteAttribute('uv');
       const cnt = g.attributes.position.count;
       const a = new Float32Array(cnt * 3), uv = new Float32Array(cnt * 2), f = new Float32Array(cnt * 2);
@@ -609,24 +688,42 @@ export class FirVariant {
 }
 
 export function makeTreeVariants() {
-  const forest = [], sapling = [], showy = [];
-  for (let i = 0; i < 6; i++) {
-    const r = rng(1000 + i);
-    forest.push(new FirVariant(5000 + i * 77, {
-      tiers: 15 + Math.floor(r() * 6), width: 0.85 + r() * 0.3, lobes: 6 + r() * 3, lobeAmp: 0.12,
-      ragged: 0.24, snow: 0.6 + r() * 0.5, base: 0.07 + r() * 0.06, branchy: 1, loose: 0.8,
-    }));
-  }
-  for (let i = 0; i < 2; i++) {
-    sapling.push(new FirVariant(7000 + i * 31, {
-      tiers: 7 + i * 2, width: 1.2, lobes: 5, lobeAmp: 0.16, ragged: 0.25, snow: 1.0, base: 0.05, branchy: 1.3, loose: 0.5,
-    }));
-  }
+  const grow = (n, seed, f) => Array.from({ length: n }, (_, i) => new FirVariant(seed + i * 77, f(rng(seed - 4000 + i), i)));
+  // full, healthy spruces
+  const forest = grow(4, 5000, (r) => ({
+    tiers: 15 + Math.floor(r() * 6), width: 0.85 + r() * 0.3, lobes: 6 + r() * 3, lobeAmp: 0.12,
+    ragged: 0.24, snow: 0.6 + r() * 0.5, base: 0.07 + r() * 0.06, branchy: 1, loose: 0.8,
+  }));
+  // narrow spires, their short boughs weighed down by the snow
+  const slim = grow(2, 5600, (r, i) => ({
+    tiers: 19 + i * 3, width: 0.5 + 0.12 * i, lobes: 5, lobeAmp: 0.14, ragged: 0.34, snow: 1.0 - 0.25 * i, base: 0.06, branchy: 1.5, loose: 0.9, droop: 1.5,
+  }));
+  // old, thin ones: boughs lost, the trunk showing between those left
+  const thin = grow(2, 6000, (r, i) => ({
+    tiers: 12 + i * 2, width: 0.72 + 0.12 * i, lobes: 5, lobeAmp: 0.22, ragged: 0.55, snow: 0.5, base: 0.17, branchy: 0.85, loose: 1.5, droop: 1.35,
+    miss: 0.34, core: false, stubs: 16, trunk: 0.017, dens: 0.4,
+  }));
+  // spruces that grew up in the shade of others: a crown high on a bare trunk
+  const high = grow(2, 6300, (r, i) => ({
+    tiers: 12 + i, width: 0.68, lobes: 5, lobeAmp: 0.16, ragged: 0.35, snow: 0.75, base: 0.36 + 0.1 * i, branchy: 1, loose: 1, droop: 1.1,
+    miss: 0.08, stubs: 34, trunk: 0.0155, dens: 0.7,
+  }));
+  // tall pines
+  const pine = grow(3, 6600, (r, i) => ({
+    tiers: 8 + i, width: 0.95 + 0.12 * i, lobes: 4, lobeAmp: 0.24, ragged: 0.5, snow: 0.85, base: 0.6 - 0.07 * i, branchy: 1.0, loose: 1.6, droop: 0.35,
+    round: 1, rise: 0.32, bare: 0.36, miss: 0.18, core: false, stubs: 14, trunk: 0.0165, dens: 0.4,
+  }));
+  // one whose top came down in a storm
+  const broken = grow(1, 6900, () => ({
+    tiers: 17, width: 0.8, lobes: 5, lobeAmp: 0.2, ragged: 0.45, snow: 0.7, base: 0.14, branchy: 0.9, loose: 1.3, droop: 1.3,
+    miss: 0.22, snap: 0.56, core: false, stubs: 12, trunk: 0.021, dens: 0.6,
+  }));
+  const sapling = [0, 1].map((i) => new FirVariant(7000 + i * 31, {
+    tiers: 7 + i * 2, width: 1.2, lobes: 5, lobeAmp: 0.16, ragged: 0.25, snow: 1.0, base: 0.05, branchy: 1.3, loose: 0.5,
+  }));
   // fuller, more even trees for the decorated ones, with less snow so the needles show
-  for (let i = 0; i < 2; i++) {
-    showy.push(new FirVariant(9000 + i * 53, {
-      tiers: 17 + i * 2, width: 1.05, lobes: 8, lobeAmp: 0.07, ragged: 0.12, snow: 0.5, base: 0.07, branchy: 1.25, loose: 0.35,
-    }));
-  }
-  return { forest, sapling, showy };
+  const showy = [0, 1].map((i) => new FirVariant(9000 + i * 53, {
+    tiers: 17 + i * 2, width: 1.05, lobes: 8, lobeAmp: 0.07, ragged: 0.12, snow: 0.5, base: 0.07, branchy: 1.25, loose: 0.35,
+  }));
+  return { forest, slim, thin, high, pine, broken, sapling, showy };
 }
