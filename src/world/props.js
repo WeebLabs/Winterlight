@@ -80,11 +80,16 @@ function well() {
   return S.result(1.4, 1.2);
 }
 
-/* ---- three metres of split-rail fence, along x ---- */
+/* ---- split-rail fence: three metres of rails, along x, and the posts that stand at both ends ---- */
+function fencePost(seed) {
+  const S = new Build(false), r = rng(seed);
+  S.bar(V(0, -0.4, 0), V(0.03 * r(), 1.02, 0.02), 0.07, 0.062, C.log, TIMBER, 7);
+  S.mound(0.02, 1.03, 0.02, 0.09, 0.09, 0.12, seed);
+  return S.result(0.1, 0.1);
+}
 function fence(seed) {
   const S = new Build(false), r = rng(seed);
-  S.bar(V(-1.5, -0.4, 0), V(-1.5 + 0.03 * r(), 1.02, 0.02), 0.07, 0.062, C.log, TIMBER, 7);
-  S.mound(-1.48, 1.03, 0.02, 0.09, 0.09, 0.12, seed);
+  r();
   for (const y of [0.38, 0.8]) {
     const a = V(-1.62, y + 0.05 * (r() - 0.5), 0.05), b = V(1.62, y + 0.05 * (r() - 0.5), 0.05);
     S.bar(a, b, 0.05, 0.042, C.log.clone().multiplyScalar(0.85 + 0.3 * r()), TIMBER, 6);
@@ -290,7 +295,7 @@ export function makeThings(flame) {
     ],
     church: church(),
     stall: [stall(3, C.scarlet), stall(4, C.green), stall(6, C.blue)],
-    well: well(), fence: [fence(2), fence(5), fence(9)], gate: gate(4.7), sleigh: sleigh(), parcels: [parcels(1), parcels(3), parcels(7)],
+    well: well(), fence: [fence(2), fence(5), fence(9)], fencePost: [fencePost(2), fencePost(5), fencePost(9)], gate: gate(4.7), sleigh: sleigh(), parcels: [parcels(1), parcels(3), parcels(7)],
     snowman: [snowman(3), snowman(4)], woodpile: woodpile(4), signpost: signpost(), shrine: shrine(), bandstand: bandstand(), bridge: bridge(), bench: bench(),
     pole: pole(),
     ice: [iceLantern(flame, 3), iceLantern(flame, 8)], candle: treeCandle(),

@@ -59,6 +59,7 @@ export class VillageSection extends Section {
     decor.prop(K.sleigh, mid - 4.6, A * 6.1, { turn: 0.5 }); take(mid - 4.6, A * 6.1, 1.8);
 
     /* ---- houses ---- */
+    const rails = [];   // [s, side] of the middle of each length of fence
     let last = -1;
     const house = (s, lat, turn, far) => {
       let k = Math.floor(r() * K.house.length);
@@ -78,10 +79,18 @@ export class VillageSection extends Section {
         const f = a - H.size[1];
         this.piles.push({ kind: 'path', s: s - 0.3, lat: g * (f - 0.6), s1: s - 0.9, lat1: g * 3.3 });
         // a fence with a gap for the path
+        const posts = new Set();
         if (r() < 0.75) for (const e of [-1, 1]) for (let j = 0; j < 2; j++) {
-          const at = s - 0.7 + e * (2.7 + 3 * j);
-          if (free(at, g * 5.5, 0.5)) decor.prop(pick(r, K.fence), at, g * 5.5, { pile: 'post' });
+          const d = e * (2.7 + 3 * j), at = s - 0.7 + d;
+          if (!free(at, g * 5.5, 0.5)) continue;
+          const len = pick(r, K.fence);
+          if (rails.some(([s1, g1]) => g1 === g && Math.abs(s1 - at) < 2.9)) continue;   // the next house's fence is there
+          rails.push([at, g]);
+          decor.prop(len, at, g * 5.5);
+          for (const k of [-1.5, 1.5]) posts.add(d + k);
         }
+        // a post at every joint and at both ends
+        for (const d of posts) decor.prop(K.fencePost[Math.abs(Math.round(d * 2 + x)) % 3], s - 0.7 + d, g * 5.5, { pile: 'post' });
         const yard = r(), e = r() < 0.5 ? -1 : 1, at = s + e * (2.8 + r()), b = g * 7.0;
         if (yard < 0.5) { if (free(at, b, 0.8)) tree(at, b, 2.3 + 1.2 * r(), pick(r, ['mini', 'c9', 'warm', 'candle'])); }
         else if (yard < 0.8 && free(at, b, 0.8)) { decor.prop(pick(r, K.snowman), at, b, { turn: 0.5 }); take(at, b, 0.8); }
