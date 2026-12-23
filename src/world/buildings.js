@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Shape, V } from './shape.js';
 import { TIMBER, STONE } from './trees.js';
 import { twigCard, ribbon, IRON, FIR_V } from './flora.js';
-import { rng, TAU } from '../util.js';
+import { rng, noise2, TAU } from '../util.js';
 
 /*
   Houses, a church and the things that stand around them, each built once and instanced by the
@@ -22,9 +22,9 @@ import { rng, TAU } from '../util.js';
 const c = (h) => new THREE.Color(h);
 export const PAINT = {
   log: c('#7a5638'), dark: c('#46311f'), red: c('#8a2b1c'), ochre: c('#b5853a'), cream: c('#c9bda3'), white: c('#d9d6cc'), green: c('#2f4d3c'), blue: c('#40586e'),
-  stone: c('#8d9298'), hole: c('#040507'), fir: c('#1f4230'), brass: c('#b08a3c'), wax: c('#efe4cc'), ice: c('#a9c2dc'), scarlet: c('#a8141c'), pale: c('#a98a62'),
+  stone: c('#8d9298'), hole: c('#040507'), fir: c('#1f4230'), brass: c('#b08a3c'), wax: c('#efe4cc'), ice: c('#a9c2dc'), scarlet: c('#a8141c'), pale: c('#a98a62'), mat: c('#4a3a28'), tin: c('#6d747b'),
 };
-const C = PAINT;
+const C = PAINT, wood = new THREE.Color();
 
 export class Build extends Shape {
   constructor(building = true) {
@@ -75,6 +75,11 @@ export class Build extends Shape {
       this.mound(0, h + 0.15, 0.05, w * 0.62, 0.1, 0.09, seed);
       this.ball(V(w * 0.36, h * 0.48, 0.1), 0.028, C.brass);
       this.box(0, -0.12, 0.45, w + 0.7, 0.18, 0.9, C.stone, STONE);
+      // strap hinges, a plate behind the knob, and a mat
+      for (const f of [0.16, 0.84]) { this.box(-w * 0.27, h * f, 0.071, w * 0.42, 0.036, 0.012, IRON, 1); this.ball(V(-w * 0.27 + w * 0.21, h * f, 0.07), 0.024, IRON, 1, 1, 6); }
+      this.box(w * 0.36, h * 0.47, 0.069, 0.05, 0.2, 0.01, IRON, 1);
+      this.box(0, -0.018, 0.42, w * 0.74, 0.022, 0.42, C.mat, TIMBER);
+      this.box(-w / 2 + 0.02, h * 0.02 + 0.04, 0.058, 0.02, 0.05, 0.02, IRON, 1);
       if (wreath) this.at(0, h * 0.72, 0.12, 0, () => this.wreath(0.21, seed));
       if (lamp) this.at(w / 2 + 0.42, h * 0.86, 0.02, 0, () => this.lamp());
     });
@@ -87,6 +92,40 @@ export class Build extends Shape {
     this.box(0, -0.1, 0.2, 0.11, 0.02, 0.11, IRON, 1);
     for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) this.box(a * 0.05, -0.015, 0.2 + b * 0.05, 0.012, 0.17, 0.012, IRON, 1);
     this.light(V(0, -0.02, 0.2), power, 0.075);
+  }
+
+  // Things left standing about a house, each against a wall that lies behind it along z.
+  shovel(x, z, lean, col, seed = 1) {   // for the snow
+    this.at(x, 0.2, z, 0, () => {
+      const top = V(lean, 1.36, -0.24), foot = V(0, 0.34, 0.02), side = V(0.075, 0, 0);
+      this.bar(foot, top, 0.016, 0.015, C.pale, TIMBER, 7);
+      this.bar(top.clone().sub(side), top.clone().add(side), 0.016, 0.016, C.dark, TIMBER, 7);
+      const s = Math.atan2(lean, 1.0);
+      this.box(-lean * 0.16, 0.17, 0.06, 0.42, 0.36, 0.014, col, 1, [-0.22, 0, -s]);
+      this.box(-lean * 0.31, 0.0, 0.10, 0.43, 0.03, 0.02, C.tin, 1, [-0.22, 0, -s]);
+      this.mound(-lean * 0.3, -0.02, 0.12, 0.3, 0.16, 0.09, seed);
+    });
+  }
+  barrel(x, z, seed = 1, k = 1) {
+    this.at(x, 0.1, z, seed, () => {
+      const R = [0.235, 0.268, 0.285, 0.268, 0.235].map((r) => r * k), H = 0.86 * k;
+      for (let j = 0; j < 4; j++) this.bar(V(0, H * j / 4, 0), V(0, H * (j + 1) / 4, 0), R[j], R[j + 1], C.log, TIMBER, 14, false);
+      for (const f of [0.1, 0.34, 0.66, 0.9]) { const r = R[2] - (R[2] - R[0]) * (2 * f - 1) ** 2 + 0.006; this.bar(V(0, H * f - 0.022, 0), V(0, H * f + 0.022, 0), r, r, IRON, 1, 14, false); }
+      this.mound(0, H - 0.02, 0, R[4] * 1.05, R[4] * 1.05, 0.2 * k, seed);
+    });
+  }
+  // split logs stacked between two stakes, under a board and its snow
+  stack(x, z, w, h, seed = 1) {
+    const r = rng(seed * 31 + 7), q = 0.068, len = 0.42;
+    this.at(x, 0.12, z, 0, () => {
+      for (const s of [-1, 1]) this.box(s * (w / 2 + 0.05), h / 2 + 0.06, 0, 0.06, h + 0.12, 0.07, C.dark);
+      for (let j = 0, y = q; y < h; j++, y += q * 1.74) for (let u = -w / 2 + q + (j % 2) * q; u <= w / 2 - q * 0.9; u += q * 2) {
+        const d = 0.03 * (r() - 0.5), k = q * (0.86 + 0.16 * r());
+        this.bar(V(u, y, -len / 2 + d), V(u + 0.01 * (r() - 0.5), y, len / 2 + d), k, k, wood.copy(C.log).multiplyScalar(0.55 + 0.5 * r()), TIMBER, 6);
+      }
+      this.box(0, h + 0.07, 0.02, w + 0.3, 0.035, len + 0.16, C.dark, TIMBER, [0.06, 0, 0]);
+      this.sheet((a, b, o) => o.set((a - 0.5) * (w + 0.34), h + 0.10 - (b - 0.5) * 0.035, 0.02 + (b - 0.5) * (len + 0.2)), [w + 0.34, len + 0.2], 0.17, 0.12, seed + 3, 12, 8);
+    });
   }
 
   // sprigs of fir bound along a line through pts, with berries and, at `bows`, red bows
@@ -135,6 +174,8 @@ export class Build extends Shape {
       this.box(0, ridge - (w + oz) / 2 * slope + 0.05, s * (w + oz) / 2, 2 * (l + ox), 0.08, run + 0.03, C.dark, TIMBER, [s * ang, 0, 0]);
       for (const e of [-1, 1]) this.box(e * (l + ox), ridge - (w + oz) / 2 * slope + 0.0, s * (w + oz) / 2, 0.06, 0.24, run + 0.06, trim, TIMBER, [s * ang, 0, 0]);
       for (let x = -l; x <= l + 0.01; x += (2 * l) / Math.round(2 * l / 0.8)) this.box(x, h - oz * 0.45 * slope - 0.03, s * (w + oz * 0.45), 0.09, 0.12, oz * 1.2, C.dark, TIMBER, [s * ang, 0, 0]);
+      // the ends of the shingles, showing under the snow
+      for (let x = -l - ox + 0.02; x < l + ox - 0.1;) { const k = 0.13 + 0.09 * r(); this.box(x + k / 2, ye + 0.075 + 0.008 * r(), s * (w + oz + 0.012 + 0.02 * r()), k - 0.008, 0.028, 0.12, C.dark, TIMBER, [s * ang, 0, 0]); x += k; }
       // icicles, in clusters
       for (let x = -l - ox + 0.1; x < l + ox - 0.1; x += 0.05 + 0.13 * r()) {
         const k = 0.5 + 0.5 * Math.sin(x * 1.9 + seed * 3 + s), len = ice * (0.05 + 0.34 * r() ** 2 * k);
@@ -145,7 +186,7 @@ export class Build extends Shape {
     }
     for (const e of [1, -1]) for (const s of [-1, 1]) this.line(V(e * (l + ox + 0.06), ye + 0.02, s * (w + oz)), V(e * (l + ox + 0.06), ridge + 0.02, 0));
     const Wd = 2 * (w + oz + 0.07), Ln = 2 * (l + ox + 0.09);
-    this.sheet((a, b, o) => { const z = (b - 0.5) * Wd; return o.set((a - 0.5) * Ln, ridge + 0.20 - slope * Math.sqrt(z * z + 0.04), z); }, [Ln, Wd], deep, 0.2, seed, 26, 22);
+    this.sheet((a, b, o) => { const x = (a - 0.5) * Ln, k = 2 * Math.abs(b - 0.5), z = (b - 0.5) * (Wd + k ** 4 * (0.10 * noise2(x * 0.8, b > 0.5 ? 3 : 8, seed) + 0.06 * noise2(x * 2.7, b > 0.5 ? 5 : 11, seed))); return o.set((a - 0.5) * Ln, ridge + 0.20 - slope * Math.sqrt(z * z + 0.04), z); }, [Ln, Wd], deep, 0.2, seed, 44, 24);
     return ridge;
   }
   chimney(x, z, y0, y1, seed = 1, w = 0.62) {
@@ -232,6 +273,13 @@ export function house({ L = 7, W = 5.4, H = 2.7, slope = 0.95, style = 'log', co
       }
       if (end && ridge - H > 1.7) { S.window(0, H + 0.32, deep, 0.62, 0.78, { ...opt, shut: null, what: r() < 0.6 ? 2 : 1, glow: 0.8, bars: [1, 1] }); lit += 0.5; }
       if (lit) S.light(V(0, 1.6, deep + 0.75), 1.9 * lit);
+      // what stands about: a stack of logs on one side, a barrel at a corner, a shovel by the door
+      if (f === 1 + (seed % 2) * 2) { S.stack(-span * 0.32, deep + 0.27, Math.min(1.7, span * 0.6), 0.78, seed); S.barrel(span - 0.36, deep + 0.34, seed); }
+      if (f === 0) {
+        const xd = (doorAt + 0.5 - n / 2) * (2 * span - 0.5) / n;
+        S.shovel(xd - 0.83, deep + 0.27, -0.08, seed % 3 ? C.tin : C.red, seed);
+        if (!porch && seed % 2 === 0) S.barrel(-span + 0.4, deep + 0.36, seed + 2, 0.9);
+      }
       if (f === 0 && porch) {
         const d = 1.7, W2 = Math.min(span, 1.9), x0 = (doorAt + 0.5 - n / 2) * (2 * span - 0.5) / n, yb = Math.min(H - 0.05, 2.75), ya = 2.28;
         for (const s of [-1, 1]) { S.box(x0 + s * W2, ya / 2, deep + d - 0.15, 0.13, ya, 0.13, wood); S.bar(V(x0 + s * W2, ya - 0.5, deep + d - 0.15), V(x0 + s * (W2 - 0.5), ya, deep + d - 0.15), 0.04, 0.04, wood); }

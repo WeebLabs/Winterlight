@@ -336,7 +336,7 @@ export class Decor {
       g.add(mesh);
     }
     if (this.puffs.length) {
-      const N = 16, geo = new THREE.InstancedBufferGeometry(), a = [];
+      const N = 28, geo = new THREE.InstancedBufferGeometry(), a = [];
       for (const p of this.puffs) for (let i = 0; i < N; i++) a.push(p.x, p.y, p.z, (i + 0.4 * this.r()) / N);
       geo.index = kit.quad.index;
       geo.setAttribute('position', kit.quad.attributes.position);

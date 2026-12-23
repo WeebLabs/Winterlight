@@ -1,16 +1,17 @@
 import * as THREE from 'three';
 import { COLORS, MOON_DIR } from '../config.js';
 import { hash2 } from '../util.js';
+import { RANGE_H } from './range.js';
 
 /*
   The sky: a deep blue gradient that meets the fog colour at the horizon, fine stars of many
-  sizes and a few colours that twinkle gently, a faint Milky Way, thin drifting cloud lit by the
-  moon, the moon itself, and snowy mountains, with the forest going on at their feet: three ridges
-  of spruces, one behind the other, each paler than the one in front.
+  sizes and a few colours that twinkle gently, a faint Milky Way, banks of drifting cloud lit by the
+  moon, and the moon itself. The mountains and forest on the horizon are a picture drawn once at the
+  start (range.js) and laid over it.
   It follows the camera, so it is always infinitely far.
 
-  The clouds, the mountains and the mottling of the Milky Way all read one small texture of
-  repeating noise, which keeps the sky cheap.
+  The clouds and the mottling of the Milky Way and the moon all read one small texture of repeating
+  noise, which keeps the sky cheap.
 */
 
 // Repeating fractal noise. R: soft billows. G: the same with more fine detail.
@@ -48,7 +49,7 @@ export function makeSky() {
     uZenith: { value: COLORS.zenith },
     uHorizon: { value: COLORS.horizon },
     uFog: { value: COLORS.fog },
-    uMount: { value: COLORS.mountain },
+    tRange: { value: null },   // the mountains (range.js)
     uMoonDir: { value: MOON_DIR },
     uTime: { value: 0 },
     uPix: { value: 0.001 },   // angular size of one pixel (rad)
@@ -68,10 +69,10 @@ export function makeSky() {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */ `
-      uniform vec3 uZenith, uHorizon, uFog, uMount, uMoonDir, uMeteorDir;
+      uniform vec3 uZenith, uHorizon, uFog, uMoonDir, uMeteorDir;
       uniform vec4 uMeteor;
       uniform float uTime, uPix;
-      uniform sampler2D tNoise;
+      uniform sampler2D tNoise, tRange;
       varying vec3 vDir;
       vec3 h33(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.xxy + p.yxx) * p.zyx); }
       vec4 nz(vec2 uv, float lod) { return textureLod(tNoise, uv, lod); }
@@ -90,26 +91,15 @@ export function makeSky() {
         vec3 tint = mix(vec3(1.0, 0.82, 0.62), vec3(0.72, 0.84, 1.0), smoothstep(0.05, 0.45, h2.y));
         return tint * exp(-a * a / (w * w)) * (base * (0.3 + h2.z) + bright * m) * tw;
       }
-      // skyline of a range: broad massifs with sharp crests, from az in turns
-      float range(float az, float row, float lo, float hi, float freq) {
-        float a = nz(vec2(az * freq, row), 0.0).r;
-        float r1 = 1.0 - abs(2.0 * nz(vec2(az * freq * 2.0, row + 0.31), 0.0).r - 1.0);
-        float r2 = 1.0 - abs(2.0 * nz(vec2(az * freq * 6.0, row + 0.67), 0.0).g - 1.0);
-        return lo + (hi - lo) * (smoothstep(0.3, 0.7, a) * 0.55 + r1 * r1 * 0.32 + r2 * 0.13);
-      }
-      // the tops of a row of spruces, as a height above the ridge they stand on: n of them to a turn
-      float spruces(float az, float n, float seed) {
-        float x = az * n, top = 0.0;
-        for (int k = -1; k <= 1; k++) {
-          float c = floor(x) + float(k);
-          vec3 h = h33(vec3(mod(c, n), seed, 3.0));
-          float dx = abs(x - c - 0.25 - 0.5 * h.x), H = 0.35 + 0.65 * h.y * h.y + 0.25 * h.z, w = 0.42 + 0.3 * h.z;
-          // boughs: the outline steps in and out on its way up
-          float y = 1.0 - dx / w;
-          y += 0.10 * (abs(fract(y * (5.0 + 3.0 * h.x)) - 0.5) - 0.25) * smoothstep(1.0, 0.7, y);
-          top = max(top, H * y);
-        }
-        return max(top, 0.0);
+      // How thick the cloud is at a place on its flat layer. Broad banks, torn at their edges into
+      // small rolls and wisps, which the wind draws out.
+      float cloud(vec2 p, float lod) {
+        vec2 w = uTime * vec2(0.00045, 0.0003);
+        float a = nz(p * 0.060 - w, 0.0).r;
+        vec2 q = p + (vec2(nz(p * 0.11 + 0.3 - w, 0.0).r, a) - 0.5) * 1.6;
+        float b = nz(q * vec2(0.150, 0.205) - w * 2.0, lod * 0.5).g, c = nz(q * vec2(0.43, 0.62) - w * 3.0, lod).g;
+        float bank = smoothstep(0.36, 0.60, a);
+        return clamp((a * 0.55 + b * 0.55 + (c - 0.5) * (0.30 - 0.14 * bank) - 0.475) * 4.2, 0.0, 1.0);
       }
       void main() {
         vec3 d = normalize(vDir);
@@ -129,18 +119,23 @@ export function makeSky() {
         vec3 st = stars(d, 260.0, 0.018 + 0.03 * band, 0.06, 1.2) + stars(d, 95.0, 0.010, 0.10, 4.0);
         st += vec3(0.018, 0.024, 0.036) * band;
 
-        /* thin cloud on a flat layer overhead, so it stretches toward the horizon */
-        vec2 cp = d.xz / (e + 0.16);
-        float c1 = nz(cp * 0.085 - uTime * vec2(0.00045, 0.0003), 0.0).r;
-        float c2 = nz(cp * vec2(0.21, 0.27) - uTime * vec2(0.0009, 0.0004) + c1 * 0.12, 0.0).g;
-        // it is snowing, so there is cloud nearly everywhere: thick banks, and thin places between
-        float cl = (0.38 + 0.62 * smoothstep(0.40, 0.72, c1 * 0.62 + c2 * 0.42)) * smoothstep(0.0, 0.12, e);
-        float edge = cl * (1.0 - cl) * 4.0;
-        vec3 clCol = uHorizon * 0.85 + vec3(0.030, 0.042, 0.070) + vec3(0.13, 0.16, 0.22) * (pow(md, 5.0) * 0.5 + pow(md, 60.0) * 3.0) * (0.45 + 0.55 * edge);
+        /* Cloud on a flat layer overhead, so it stretches toward the horizon. The moon shines into it
+           from one side: a second look a little way toward the moon tells how much cloud its light has
+           already come through. So banks have a bright side and a dark one, and where the cloud is thin
+           in front of the moon it lights up. */
+        float ce = 1.0 / (max(e, 0.0) + 0.16);
+        vec2 cp = d.xz * ce, toMoon = uMoonDir.xz / (uMoonDir.y + 0.16) - cp;
+        float cLod = clamp(log2(uPix * ce * ce * 250.0), 0.0, 5.0);
+        float c0 = cloud(cp, cLod), c1 = cloud(cp + toMoon * min(0.42 / (length(toMoon) + 0.05), 0.6), cLod + 1.0);
+        // it is snowing, so there is a thin veil nearly everywhere as well
+        float low = smoothstep(0.0, 0.12, e), thick = c0 * low, cl = (1.0 - 0.72 * exp(-2.6 * c0)) * low;
+        float through = exp(-1.9 * c1 - 0.9 * c0), rim = exp(-3.0 * c0) * smoothstep(0.02, 0.22, c0);
+        vec3 clCol = uHorizon * (0.95 - 0.38 * thick) + vec3(0.020, 0.030, 0.050)
+          + vec3(0.13, 0.16, 0.22) * (0.10 + pow(md, 5.0) * 0.62 + pow(md, 60.0) * 2.6) * (0.16 + 1.15 * through + 0.55 * rim);
         float air = smoothstep(0.02, 0.32, e);   // the thick air low down hides the stars
         col += st * air * pow(1.0 - cl, 2.0) * (1.0 - smoothstep(0.985, 0.9985, md));
 
-        /* the moon: a few days short of full, with its seas where they are, seen through the thin
+        /* the moon: a day or two short of full, with its seas where they are, seen through the thin
            cloud, which spreads its light into a glow with the faint brown rim of a corona */
         float ma = length(cross(d, uMoonDir)) + (dot(d, uMoonDir) < 0.0 ? 9.0 : 0.0), mr = 0.0095;
         float disc = 1.0 - smoothstep(mr - max(uPix, 0.0005), mr + max(uPix, 0.0005), ma);
@@ -151,15 +146,20 @@ export function makeSky() {
           float sea = 0.0;
           ${[[-0.30, 0.48, 0.30], [0.24, 0.42, 0.19], [0.42, 0.16, 0.22], [-0.62, 0.12, 0.30], [-0.42, -0.20, 0.24], [-0.16, -0.34, 0.20], [0.60, -0.08, 0.15], [0.76, 0.28, 0.10], [0.44, -0.24, 0.11]]
             .map(([x, y, r]) => `sea = max(sea, smoothstep(${(r * 1.5).toFixed(3)}, ${(r * 0.3).toFixed(3)}, length(mq - vec2(${x.toFixed(2)}, ${y.toFixed(2)}))));`).join('\n          ')}
+          // young craters, and the bright rays thrown out from the freshest of them
+          float ray = 0.0;
+          ${[[-0.14, -0.72, 0.075, 1.0], [-0.34, 0.14, 0.05, 0.7], [-0.63, 0.13, 0.03, 0.5], [0.30, -0.50, 0.05, 0.25], [-0.02, -0.12, 0.05, 0.15]]
+            .map(([x, y, r, k]) => `{ vec2 o = mp - vec2(${x.toFixed(2)}, ${y.toFixed(2)}); float l = length(o) / ${r.toFixed(3)}, an = atan(o.y, o.x); ray += ${k.toFixed(2)} * (exp(-l * l) * 0.5 + exp(-l * 0.32) * (0.25 + 0.75 * smoothstep(0.42, 0.75, nz(vec2(an * 0.6366, ${(0.13 + x).toFixed(2)}), 0.0).g))); }`).join('\n          ')}
+          float high = nz(mp * 0.62 + 0.2, 0.0).g - 0.5;   // the broken highlands
           vec3 mn = vec3(mp, sqrt(max(1.0 - dot(mp, mp), 0.0)));
           // a rough ball lit from beside the eye: flat to the limb, and dark past the terminator
-          float day = smoothstep(-0.02, 0.32, dot(mn, vec3(0.50, 0.14, 0.855)));
-          col = mix(col, vec3(1.0, 0.95, 0.86) * 2.6 * day * (1.0 - 0.45 * sea + (nz(mp * 0.3, 0.0).g - 0.5) * 0.4), disc);
+          float day = smoothstep(-0.10, 0.42, dot(mn, vec3(0.36, 0.10, 0.928)) + high * 0.25);
+          col = mix(col, mix(vec3(1.0, 0.95, 0.86), vec3(0.88, 0.92, 1.0), sea * 0.5) * 1.5 * (0.10 + 0.90 * day) * (1.0 - 0.60 * sea * (0.8 + high) + high * 0.55 * (1.0 - sea) + 0.42 * min(ray, 1.0)), disc);
         }
         float mo = max(ma - mr * 0.5, 0.0), veil = 0.35 + 0.9 * cl;
-        col = mix(col, clCol, cl * 0.72 * (1.0 - 0.85 * disc));
+        col = mix(col, clCol, cl * 0.80 * (1.0 - (0.92 - 0.55 * thick) * disc));
         col += (vec3(0.36, 0.39, 0.42) * exp(-mo * 85.0) * (1.0 - 0.7 * disc) + vec3(0.065, 0.082, 0.100) * exp(-mo * 17.0)
-          + vec3(0.070, 0.036, 0.012) * exp(-pow((ma - 0.040) / 0.012, 2.0))) * veil;
+          + vec3(0.070, 0.036, 0.012) * exp(-pow((ma - 0.040) / 0.012, 2.0))) * veil * (1.0 - 0.45 * thick);
 
         /* a shooting star, now and then */
         if (uMeteor.w >= 0.0) {
@@ -171,36 +171,10 @@ export function makeSky() {
           col += vec3(0.8, 0.9, 1.0) * streak * 2.4 * sin(3.14159 * uMeteor.w) * (1.0 - 0.7 * cl);
         }
 
-        /* mountains, paler with distance, their moonlit faces picked out by the slope */
-        if (e < 0.30) {
-          float az = atan(d.x, -d.z) / 6.2831853, da = 0.0012;
-          float mside = sign(sin(atan(uMoonDir.x, -uMoonDir.z) - az * 6.2831853));
-          float h1 = range(az, 0.13, 0.075, 0.235, 2.0);
-          float m1 = smoothstep(h1 + uPix, h1 - uPix, e);
-          if (m1 > 0.0) {
-            // facets: ridges running down from the crest
-            float dep = h1 - e;
-            float f0 = nz(vec2(az * 11.0 + dep * 1.6, dep * 2.4 + 0.2), 0.0).g, f1 = nz(vec2(az * 11.0 + da * 11.0 + dep * 1.6, dep * 2.4 + 0.2), 0.0).g;
-            float lit = clamp(0.42 + (f1 - f0) * mside * 16.0, 0.0, 1.0);
-            float rock = smoothstep(0.52, 0.64, nz(vec2(az * 17.0 - dep, dep * 5.0), 0.0).g) * 0.55;
-            vec3 mc = mix(uMount * 0.35, uMount * 1.25 + vec3(0.02), lit) * (1.0 - rock);
-            mc = mix(mc, uHorizon * 0.9, 0.42 + 0.5 * smoothstep(0.10, 0.0, e));
-            col = mix(col, mc, m1);
-          }
-          // the forest, ridge behind ridge, with mist lying between them
-          for (int k = 0; k < 3; k++) {
-            float f = float(k), n = 420.0 - 105.0 * f;
-            float ridge = range(az, 0.57 + 0.17 * f, 0.050 - 0.013 * f, 0.112 - 0.026 * f, 3.0 + f);
-            float h2 = ridge + (0.013 + 0.007 * f) * spruces(az, n, 11.0 + f * 7.0);
-            float soft = uPix + 0.0006, m2 = smoothstep(h2 + soft, h2 - soft, e);
-            if (m2 <= 0.0) continue;
-            float below = max(h2 - e, 0.0);
-            // moonlight catches the snowy crowns; lower down they sink into the mist of the valley
-            float crown = nz(vec2(az * n * 0.11, e * n * 0.35), 0.0).g;
-            vec3 tc = mix(uHorizon * (0.50 - 0.15 * f), uMount * 0.55, smoothstep(0.52, 0.74, crown) * (0.45 - 0.12 * f));
-            tc = mix(tc, mix(uHorizon, uFog, 0.45 + 0.2 * f) * (0.92 - 0.08 * f), smoothstep(0.012, 0.055, below) * 0.8);
-            col = mix(col, tc, m2);
-          }
+        /* the mountains, and the forest at their feet */
+        if (e < ${RANGE_H.toFixed(2)}) {
+          vec4 m = textureLod(tRange, vec2(atan(d.x, -d.z) / 6.2831853, e / ${RANGE_H.toFixed(2)}), log2(uPix * 1304.0));
+          col = col * (1.0 - m.a) + m.rgb;
         }
         col = mix(col, uFog, smoothstep(0.035, -0.01, e));
         gl_FragColor = vec4(col, 1.0);

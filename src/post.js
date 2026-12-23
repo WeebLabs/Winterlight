@@ -35,7 +35,9 @@ uniform mat4 uInvProj, uCamW;
 uniform vec3 uCam, uGIOrigin, uGIVolDim, uMoonDirW, uMoonE, uShift;
 uniform vec4 uGIBox;
 uniform vec2 uGIVolTiles;
-uniform float uGILmLen, uTime, uFogD, uMist, uGround;
+uniform float uGILmLen, uTime, uFogD, uMist, uGround, uGIShadeOn;
+uniform highp sampler2DShadow tGIMoon;
+uniform mat4 uGIMoonM;
 const float MAXD = 105.0;
 void main() {
   float z = texture(tDepth, vUv).r;
@@ -72,14 +74,20 @@ void main() {
     float n1 = textureLod(tNoise, vec3(q.xz - vec2(uTime * 0.32, uTime * 0.24), h * 2.0 + uTime * 0.12).xzy / 64.0, 0.0).r;
     float n2 = textureLod(tNoise, vec3(q.xz - vec2(uTime * 0.55, uTime * 0.35), h * 2.0 - uTime * 0.1).xzy / 16.0, 0.0).r;
     float lump = smoothstep(0.38, 0.72, n1 * 0.65 + n2 * 0.35);
-    float sig = uMist * (exp(-h / 9.0) * (0.55 + 0.9 * lump) + uGround * lump * exp(-h / 0.9));
+// it gathers in banks some tens of metres across, deep in one place and hardly there in another
+    float bank = smoothstep(0.36, 0.66, textureLod(tNoise, vec3(q.x - uTime * 0.18, 13.0, q.z - uTime * 0.13) / 128.0, 0.0).r);
+    float sig = uMist * (exp(-h / 9.0) * (0.45 + 0.75 * lump + 0.35 * bank) + uGround * lump * (0.35 + 1.5 * bank) * exp(-h / (0.45 + 1.3 * bank)));
     float l = clamp(h / ${VOL_H.toFixed(1)} * uGIVolDim.z - 0.5, 0.0, uGIVolDim.z - 1.0);
     float ly = min(floor(l + jl), uGIVolDim.z - 1.0);
     vec2 c = clamp(uv, 0.5 / uGIVolDim.xy, 1.0 - 0.5 / uGIVolDim.xy);
     vec4 v0 = textureLod(tGIV0, (vec2(mod(ly, uGIVolTiles.x), floor(ly / uGIVolTiles.x)) + c) / uGIVolTiles, 0.0);
     float fog = uFogD * t;
-    // the probes blur the edges of the moon's shafts, so they are sharpened again here
+    // The moon's shafts: near the trail by the true shapes of the trees and houses, as seen from the
+    // moon (shade.js). Elsewhere by the probes, which blur the edges, so those are sharpened again.
     float beam = smoothstep(0.12, 0.8, v0.a);
+    vec3 m = (uGIMoonM * vec4(p - uGIOrigin, 1.0)).xyz;
+    float known = uGIShadeOn * (1.0 - smoothstep(0.86, 1.0, max(abs(m.x), abs(m.y))));
+    if (known > 0.0) beam = mix(beam, mix(0.42, 1.0, texture(tGIMoon, m * 0.5 + 0.5)) * (0.35 + 0.65 * beam), known);   // light strays into the shadows
     sum += sig * (v0.rgb + beam * uMoonE * ph) * exp(-fog * fog) * dt * smoothstep(MAXD, MAXD * 0.7, t);
   }
   o0.rgb = sum;
@@ -258,7 +266,7 @@ export function makePost(renderer, scene, camera, kit, track) {
     depthTest: false, depthWrite: false, ...o,
   });
   const v2 = () => ({ value: new THREE.Vector2() });
-  const GI_KEYS = ['tGITop', 'tGIV0', 'uGIBox', 'uGIOrigin', 'uGIVolDim', 'uGIVolTiles', 'uGILmLen', 'uMoonDirW', 'uMoonE'];
+  const GI_KEYS = ['tGITop', 'tGIV0', 'uGIBox', 'uGIOrigin', 'uGIVolDim', 'uGIVolTiles', 'uGILmLen', 'uMoonDirW', 'uMoonE', 'tGIMoon', 'uGIMoonM', 'uGIShadeOn'];
   const mVol = mat(VOL_FRAG, {
     tDepth: { value: depth }, tNoise: { value: noise3D() }, uInvProj: { value: camera.projectionMatrixInverse },
     uCamW: { value: camera.matrixWorld }, uCam: { value: camera.position }, uShift: kit.U.uSpkShift,

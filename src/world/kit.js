@@ -3,7 +3,7 @@ import { makeTreeVariants, makeNeedleTexture, FILL_FADE, FAR_FADE, LOD_XF } from
 import { rng } from '../util.js';
 import { makeFlora, makeTwigTexture } from './flora.js';
 import { COLORS, FOG_DENSITY } from '../config.js';
-import { LAT_MAX, LAT_POW, VOL_H } from '../gi.js';
+import { LAT_MAX, LAT_POW, VOL_H, SKY_L } from '../gi.js';
 import { SHADE_GLSL } from '../shade.js';
 import { WIND, WIND_GLSL, TIE_GLSL } from './wind.js';
 import { makeThings } from './props.js';
@@ -13,6 +13,7 @@ import { makeThings } from './props.js';
   Sections own only their instance data, so building and dropping one is cheap.
 */
 
+const v3 = (c) => `vec3(${c.r.toFixed(5)}, ${c.g.toFixed(5)}, ${c.b.toFixed(5)})`;
 const NOISE_GLSL = /* glsl */ `
 float tnHash(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 float tnNoise(vec3 p) {
@@ -158,13 +159,31 @@ const GI_FOLIAGE_LIGHT = /* glsl */ `
     // the light at a wall is read a little in front of it, clear of the dark inside the house
     vec4 v0; vec3 v1;
     giProbe(vGIW + (vFol.y > 0.9 && vFol.x > 1.5 ? nW * 0.8 : vec3(0.0)), v0, v1);
+    if (vFol.x > 1.5 && vFol.y > 1.5) {
+      // Snow on a roof is one broad smooth face, on which every probe that lies buried in the house, or
+      // in the shadow of a single bough, would show as a dark blot. So it takes its light from all
+      // round, and most from the probes that see any.
+      float w = giLum(v0.rgb) + 1e-3, sum = w;
+      vec4 a0 = v0 * w, b0; vec3 a1 = v1 * w, b1;
+      vec3 t1 = normalize(cross(nW, abs(nW.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))), t2 = cross(nW, t1);
+      for (int k = 0; k < 5; k++) {
+        float an = float(k) * 1.2566 + 0.4;
+        giProbe(vGIW + nW * 1.5 + (t1 * cos(an) + t2 * sin(an)) * 1.7, b0, b1);
+        w = giLum(b0.rgb) + 1e-3; a0 += b0 * w; a1 += b1 * w; sum += w;
+      }
+      v0 = vec4(a0.rgb / sum, v0.a); v1 = a1 / sum;
+    }
     vec3 E = giFacing(v0, v1, nW);
     mv = v0.a;
     // The night sky seen through the gaps in the crowns: too fine for the bake, whose trees are soft
     // clouds, but without it a stand with no lamps near it is one black shape.
     if (vFol.y < 0.5 || (vFol.y > 1.5 && vFol.x < 0.5)) E += vec3(${SKY_LEAK.join(', ')}) * (0.35 + 0.65 * max(nW.y, 0.0)) * smoothstep(0.0, 0.12, dot(vColor, vec3(1.0)));
+    // A lamp under a thin roof reaches the probes over it, so strong and so much from below that they
+    // forget the sky. But a roof always has the night sky over it, and lit trees and snow around.
+    if (vFol.x > 1.5 && vFol.y > 1.5) E = max(E, ${v3(SKY_L)} * PI * (0.2 + 0.4 * max(nW.y, 0.0)) + 0.22 * PI * v0.rgb);
     reflectedLight.indirectDiffuse += E * BRDF_Lambert(material.diffuseColor);
     mv = giMoon(vGIW, nW, vFol.y < 0.9 || (vFol.y > 1.5 && vFol.x < 0.5) ? 0.16 : 0.035, mv);
+    if (vFol.x > 1.5 && vFol.y > 1.5) mv = 0.3 + 0.7 * mv;   // light carries sideways within deep snow
     float nl = dot(nW, uMoonDirW), wr = max((nl + 0.45) / 1.45, 0.0);
     float cm = max(dot(normalize(vGIW - cameraPosition), uMoonDirW), 0.0);
     float thin = vFol.y < 0.5 ? 1.0 : (vFol.y > 1.5 ? 0.55 : 0.1);
@@ -218,7 +237,6 @@ function giVertex(sh) {
   - the wind sways it all (wind.js), by the same rule at every level, so the levels stay in step.
   The fine detail fades out as it shrinks toward a pixel, so distant trees stay calm.
 */
-const v3 = (c) => `vec3(${c.r.toFixed(5)}, ${c.g.toFixed(5)}, ${c.b.toFixed(5)})`;
 function treeShader(sh, lit) {
   giVertex(sh);
   sh.vertexShader = sh.vertexShader
@@ -321,6 +339,17 @@ ${GLITTER_GLSL}`)
     float tBlown = dot(tNw.xz, vec2(${WIND.map((x) => (-x).toFixed(2)).join(', ')}));
     diffuseColor.rgb = mix(diffuseColor.rgb, ${v3(COLORS.snow)}, 0.10 * smoothstep(0.55, 0.8, tnNoise(vTP * 5.0)) + 0.5 * smoothstep(0.75, 1.05, tBlown * 0.6 + tnNoise(vTP * 1.7) * 0.4 + tG * 0.2) + 0.6 * smoothstep(0.75, 0.95, tUp));
     tH = tG * 0.012 * tS;
+  } else if (vFol.y < 1.03 && vFol.y > 0.98 && vFol.x > 1.5) {
+    // Plaster, on the pale walls of a building: laid on by hand, so never flat nor quite one colour,
+    // streaked by the rain below the eaves, with damp and blown snow at its foot.
+    float tK = smoothstep(0.10, 0.30, dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722))) * step(abs(tNw.y), 0.5);
+    float tA = tnNoise(vTP * 0.9) * 0.6 + tnNoise(vTP * 2.7) * 0.4, tB = tnNoise(vTP * vec3(9.0, 7.0, 9.0)) * 0.6 + tnNoise(vTP * 31.0) * 0.4;
+    float tR = tnNoise(vec3(vTP.x * 5.0, vTP.y * 0.45, vTP.z * 5.0)) * 0.6 + tnNoise(vec3(vTP.x * 17.0, vTP.y * 1.1, vTP.z * 17.0)) * 0.4;
+    float tS = 1.0 - smoothstep(0.02, 0.09, tFw), tF = smoothstep(1.3, 0.3, vTP.y + (tA - 0.5) * 1.2);
+    vec3 tW = vec3(0.70 + 0.60 * tA) * mix(1.0, 0.86 + 0.28 * tB, tS) * mix(vec3(1.0), vec3(0.66, 0.63, 0.60), smoothstep(0.52, 0.74, tR) * 0.7) * mix(vec3(1.0), vec3(0.62, 0.64, 0.62), tF * 0.7);
+    diffuseColor.rgb *= mix(vec3(1.0), tW, tK);
+    diffuseColor.rgb = mix(diffuseColor.rgb, ${v3(COLORS.snow)}, tK * 0.7 * smoothstep(0.62, 0.86, tF * 0.5 + tB * 0.5));
+    tH = tK * (tB * 0.010 * tS + tA * 0.02);
   } else if (vFol.y < 0.9) {
     // the dark core: it breaks up toward its rim, or it would show as a slab between the boughs
     diffuseColor.a = 1.0 - smoothstep(0.62, 0.78, vFol.x + (tnNoise(vTP * 6.0) * 0.6 + tnNoise(vTP * 17.0) * 0.4 - 0.5) * 0.9);
@@ -1091,10 +1120,10 @@ export function makeKit() {
         c.y += 6.5 * pow(a, 0.72);
         c.xz += vec2(${WIND.map((x) => x.toFixed(3)).join(', ')}) * (5.5 * a * a + 0.6 * a) + vec2(sin(vSeed * 20.0 + a * 5.0), cos(vSeed * 31.0 + a * 4.0)) * 0.35 * a;
         float dist = distance(c, cameraPosition), fog = exp(-pow(uFogDensity * dist, 2.0));
-        vK = smoothstep(0.0, 0.07, a) * pow(1.0 - a, 1.5) * 0.7 * fog * smoothstep(1.0, 4.0, dist);
+        vK = smoothstep(0.0, 0.03, a) * pow(1.0 - a, 1.7) * 0.85 * fog * smoothstep(1.0, 4.0, dist);
         vUvA = vec3(position.xy, a);
         vec4 mv = viewMatrix * vec4(c, 1.0);
-        mv.xy += position.xy * (0.24 + 1.7 * a);
+        mv.xy += position.xy * (0.17 + 1.75 * pow(a, 0.85));
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */ `
@@ -1105,7 +1134,7 @@ export function makeKit() {
         float r2 = dot(vUvA.xy, vUvA.xy);
         float n = tnNoise(vec3(vUvA.xy * 1.7 + vSeed * 30.0, vUvA.z * 4.0)) * 0.65 + tnNoise(vec3(vUvA.xy * 4.1 + vSeed * 50.0, vUvA.z * 7.0)) * 0.35;
         float k = max(exp(-r2 * 3.2) - 0.045, 0.0) * smoothstep(0.18, 0.75, n + 0.25 * (1.0 - r2));
-        gl_FragColor = vec4(vec3(0.105, 0.135, 0.205) * (0.75 + 0.5 * n), k * vK);
+        gl_FragColor = vec4(vec3(0.120, 0.150, 0.215) * (0.55 + 0.95 * n), k * vK);
       }`,
     transparent: true, depthWrite: false,
   });

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { makeKit } from './world/kit.js';
 import { makeSky } from './world/sky.js';
+import { drawRange } from './world/range.js';
 import { Snowfall, Powder } from './world/snowfall.js';
 import { Wind } from './world/wind.js';
 import { Sound } from './sound.js';
@@ -58,6 +59,13 @@ const kit = makeKit();
 const wind = kit.wind = new Wind(kit.U, reduceMotion ? 0.4 : 1);
 const sky = makeSky();
 scene.add(sky);
+const range = drawRange(renderer);     // the mountains, drawn a piece at a time during start-up
+function rangeStep() {
+  const k = range.next();
+  if (k.done && k.value) sky.userData.uniforms.tRange.value = k.value;
+  return k;
+}
+const rangeDone = () => !!sky.userData.uniforms.tRange.value;
 
 const root = new THREE.Group();
 scene.add(root);
@@ -316,6 +324,7 @@ async function start() {
       baker.quad.material = m;
       await renderer.compileAsync(baker.quadScene, baker.cam);
     }
+    for (let k = rangeStep(); k.value; k = rangeStep()) await k.value;   // its two shaders
     for (const m of post.programs) {
       post.quad.material = m;
       await renderer.compileAsync(post.quadScene, post.quadCam);
@@ -333,10 +342,11 @@ function bakeFirst(now) {
   // a few large slices a frame: about 60 ms of GPU work on a recent laptop, so the page keeps
   // drawing and the title stays smooth (CPU time says nothing about queued GPU work)
   for (let k = 0; k < 3 && !inViewBaked(); k++) baker.step(0, 6);
+  if (!rangeDone()) rangeStep();
   const total = track.live.filter((s) => s.s0 < camS + 220).length;
   const done = track.live.filter((s) => s.s0 < camS + 220 && s.gi.baked).length;
   if (titleBar) titleBar.style.width = ((done / total) * 100).toFixed(1) + '%';
-  if (!inViewBaked()) { requestAnimationFrame(bakeFirst); return; }
+  if (!inViewBaked() || !rangeDone()) { requestAnimationFrame(bakeFirst); return; }
   if (q.has('diag')) {
     diag('first bake done in', (performance.now() - startT).toFixed(0) + ' ms');
     window.__progsBefore = renderer.info.programs.length;

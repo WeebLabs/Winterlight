@@ -72,7 +72,9 @@ A village (`src/sections/village.js`) asks the track for a wider, straighter, fl
 The houses and the church are in `src/world/buildings.js`, and the smaller things in `src/world/props.js`. `src/world/shape.js` is the workshop they are made in: boxes, bars and sheets of snow. Each is built once, at start-up, and instanced. `Decor.prop` places one, with its lamps, its strings of lights, its smoke, and its box in the bake.
 
 - **Windows** look into a room behind them. The shader follows the line of sight to the room's walls, and draws curtains, frost, and on the sill an arch of candles, a paper star or a small tree.
-- **Around a house** the ground is made level, and snow banks against the walls, deeper out of the wind (`Section.driftHouse`).
+- **Around a house** the ground is made level, and snow banks against the walls, deeper out of the wind (`Section.driftHouse`). Logs are stacked by a side wall, a barrel stands at a corner and a snow shovel by the door.
+- **Surfaces.** Boxes have slightly rounded edges that catch the light, and no two boards are quite the same colour (`Shape.box`). Plaster is uneven, streaked below the eaves and damp at its foot.
+- **Snow on a roof** takes its light from six probes round each spot, and most from those that see any. With one, probes buried in the house showed as dark blots.
 
 ## Landmarks
 
@@ -228,10 +230,11 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 
 ## Mist, bloom and sky
 
-- **Mist** (`src/post.js`). At a quarter of the resolution, each view ray is marched through the air, picking up the light the baker stored in the probe grids. The halo round a lit tree and the shafts of moonlight between trunks are therefore the path-traced light itself. `MIST` in `src/config.js` sets how thick it is. The scene's own fog still does the dimming with distance.
+- **Mist** (`src/post.js`). At a quarter of the resolution, each view ray is marched through the air, picking up the light the baker stored in the probe grids. The halo round a lit tree and the shafts of moonlight between trunks are therefore the path-traced light itself. Near the trail, the shafts have the true outlines of trees and roofs, from the moon's depth map, and some light strays into their shadows. The mist gathers in slowly drifting banks. `MIST` in `src/config.js` sets how thick it is. The scene's own fog still does the dimming with distance.
 - **Grade** (`src/post.js`). Contrast is raised about a fixed middle brightness, by brightness alone so colours keep their hue. Then come the grade's colours and the tone curve, which is AgX: as a light grows brighter it pales toward white as on film, without its hue sliding.
 - **Bloom** (`src/post.js`). A chain of half-size copies, blurred on the way down and up. It replaces Three's `UnrealBloomPass`, whose glows came out square.
-- **Sky** (`src/world/sky.js`). Since it is snowing, there is thin cloud nearly everywhere, and stars show faintly where it opens. The moon is a few days short of full and about twice its true size, with its seas in their places, and the cloud spreads its light into a glow with a faint brown rim. Below are snowy mountains above ridges of dark spruces. A shooting star crosses now and then.
+- **Sky** (`src/world/sky.js`). Banks of cloud drift over, with a thin veil nearly everywhere, and stars show where it opens. A second look at the cloud, a little way toward the moon, tells how much moonlight has already been lost, so banks have a bright side and a dark one. The moon is a day or two short of full and about twice its true size, with its seas and brightest craters in their places. A shooting star crosses now and then.
+- **Mountains** (`src/world/range.js`). The horizon is a real landscape nearly 50 km across, drawn once at start-up as one long picture, 8192 pixels round. Each spot is lit by the moon, unless another mountain is in the way, and by the sky. Steep faces are rock and the rest is snow. A wide valley opens toward the moon. Three ridges of spruces stand in front.
 - **Falling snow** (`src/world/snowfall.js`). The flakes hold their place in the world and the walk goes through them. They are densest within a few metres, where they can be seen to stream past; distant ones are smaller and dimmer. Most flakes are ragged clumps of crystals and a few are single six-armed crystals, drawn once at start-up (`src/world/flakes.js`). They turn over as they fall, with the big clumps dropping fastest, and ride the same wind as the trees. Each is drawn out slightly along its path, and those right by the lens are out of focus. A small dense box of flakes surrounds the camera, inside a large sparse one. Now and then a branch sheds its snow.
 - **Light on the falling snow** (`flakeLight`). Snow in the air sends most light on in the direction it was going, so a flake between you and a lamp flares, and one with the lamp behind you is dull. Each flake reads the baked light where it is, and which way it mostly comes from. The 16 lamps that matter most nearby add what the probes, a metre apart, are too coarse to hold. Flakes are three times as bright as lying snow in the same light (`GAIN`), so in the dark they are hardly seen. A few more boxes of snow stand still round the nearest lanterns and lit trees (`HALOS`), as that is where falling snow is seen best.
 
@@ -258,7 +261,8 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 | `src/world/decor.js` | Bulbs, lanterns, string lights, garlands, decorated trees, ornaments and stars |
 | `src/world/wind.js` | The wind, for the shaders and for the script |
 | `src/world/kit.js` | Shared materials and shaders (trees, ground snow and trail, bulbs, haze) |
-| `src/world/sky.js` | Stars, the Milky Way, cloud, the moon, shooting stars and mountains |
+| `src/world/sky.js` | Stars, the Milky Way, cloud, the moon and shooting stars |
+| `src/world/range.js` | The mountains and distant forest, drawn once at start-up |
 | `src/world/flakes.js` | The snowflake drawings |
 | `src/world/snowfall.js` | Falling snow, and the snow shed by branches |
 | `tools/serve.py` | The development server, with caching off |

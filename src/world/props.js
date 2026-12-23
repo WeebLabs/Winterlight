@@ -3,7 +3,8 @@ import { V } from './shape.js';
 import { TIMBER, STONE } from './trees.js';
 import { IRON, STRAW } from './flora.js';
 import { Build, PAINT as C, house, church } from './buildings.js';
-import { rng, TAU } from '../util.js';
+import { rng, noise2, TAU } from '../util.js';
+import { COLORS } from '../config.js';
 
 /*
   What stands around the houses and here and there beside the trail. Like the buildings, each
@@ -39,8 +40,14 @@ const parcels = (seed) => {
 function stall(seed, col) {
   const S = new Build(), r = rng(seed), w = 1.45, d = 0.95, front = 2.35, back = 1.95;
   for (const a of [-1, 1]) { S.box(a * w, front / 2, d, 0.1, front, 0.1, C.log); S.box(a * w, back / 2, -d, 0.1, back, 0.1, C.log); }
-  for (let k = 0; k < 11; k++) S.box(-w + (k + 0.5) * 2 * w / 11, back / 2, -d - 0.04, 2 * w / 11 - 0.012, back, 0.03, C.pale);
-  for (const a of [-1, 1]) for (let k = 0; k < 7; k++) S.box(a * (w + 0.04), 1.0, -d + (k + 0.5) * 2 * d / 7, 0.03, 2.0, 2 * d / 7 - 0.012, C.pale);
+  for (let k = 0; k < 11; k++) S.box(-w + (k + 0.5) * 2 * w / 11, back / 2, -d - 0.04 - 0.006 * (k % 2), 2 * w / 11 - 0.014, back, 0.03, C.pale);
+  for (const a of [-1, 1]) {
+    for (let k = 0; k < 9; k++) S.box(a * (w + 0.04 + 0.006 * (k % 2)), 1.0, -d + (k + 0.5) * 2 * d / 9, 0.03, 2.0 + 0.05 * r(), 2 * d / 9 - 0.016, C.pale);
+    S.box(a * (w + 0.016), 1.0, 0, 0.01, 1.96, 2 * d - 0.06, C.dark);   // so that no light shows between the boards
+    for (const y of [0.34, 1.62]) S.box(a * (w + 0.068), y, 0, 0.026, 0.11, 2 * d - 0.04, C.log);
+    S.bar(V(a * (w + 0.068), 0.4, -d + 0.1), V(a * (w + 0.068), 1.56, d - 0.1), 0.03, 0.03, C.log, TIMBER, 4);
+    S.mound(a * (w + 0.16), 0.0, 0, 0.22, d * 0.95, 0.2, seed + a);
+  }
   for (let k = 0; k < 10; k++) S.box(-w + (k + 0.5) * 2 * w / 10, 0.46, d + 0.02, 2 * w / 10 - 0.012, 0.92, 0.035, k % 2 ? C.log : C.pale);
   S.box(0, 0.95, d - 0.08, 2 * w + 0.24, 0.06, 0.62, C.pale);
   S.box(0, 1.45, -d + 0.15, 2 * w - 0.1, 0.04, 0.3, C.log);
@@ -215,7 +222,20 @@ function bandstand() {
   }
   const top = 1.75, Q = R + 0.62;
   S.geo(new THREE.ConeGeometry(Q, top, n).rotateY(TAU / 16), C.dark, 1, M().makeTranslation(0, 0.4 + h + top / 2 - 0.02, 0));
-  S.mound(0, 0.4 + h + top + 0.12, 0, Q + 0.02, Q + 0.02, 0.24, 77, (x, z) => { const d = Math.hypot(x, z); return Math.sqrt(d * d + 0.05) * top / Q; });
+// the snow on it, a hand deep, rounded over at the eaves and a little ragged there
+  const deep = 0.23, line = [[0.0, 0.015], [0.035, 0.05], [0.055, 0.11], [0.03, 0.18], [-0.04, 0.225], [-0.16, 0.25]].map(([x, y]) => new THREE.Vector2(Q + x, y * deep / 0.23));
+  for (let k = 1; k <= 7; k++) { const q = (Q - 0.16) * (1 - k / 7); line.push(new THREE.Vector2(q, top * (1 - Math.sqrt(q * q + 0.06) / Q) + deep + 0.04)); }
+  const cap = new THREE.LatheGeometry(line, 48), P = cap.attributes.position;
+  for (let i = 0; i < P.count; i++) {
+    const x = P.getX(i), z = P.getZ(i), d = Math.hypot(x, z), a = Math.atan2(x, z), e = (d / Q) ** 6, w = noise2(Math.cos(a) * 3.1, Math.sin(a) * 3.1, 78), k = 1 + 0.028 * w * e;
+    // the roof under it has flat sides, so the snow follows them at the eaves
+    const f = 1 - (1 - Math.cos(TAU / 16) / Math.cos((((a / TAU * n) % 1) + 1) % 1 * TAU / n - TAU / 16)) * e;
+    P.setXYZ(i, x * k * f, P.getY(i) + 0.05 * noise2(x * 0.9, z * 0.9, 79) * Math.min(1, (P.getY(i) + 0.02) * 5), z * k * f);
+  }
+  cap.computeVertexNormals();
+  S.building = true;   // so its light is read from above the roof
+  S.geo(cap, COLORS.snow, 3, M().makeTranslation(0, 0.4 + h, 0));
+  S.building = false;
   S.ball(V(0, 0.4 + h + top + 0.42, 0), 0.13, C.brass); S.bar(V(0, 0.4 + h + top, 0), V(0, 0.4 + h + top + 0.8, 0), 0.03, 0.01, C.brass, 1, 6);
   S.light(V(0, h - 0.05, 0), 16, 0.13);
   return S.result(R + 0.4, R + 0.4);
@@ -272,7 +292,15 @@ function iceLantern(flame, seed) {
   S.geo(new THREE.TorusGeometry(0.1, 0.014, 7, 20).rotateX(Math.PI / 2), C.ice, 1, M().makeTranslation(0, 0.23, 0));
   return { geo: S.done(), glass: g, lift: 0.1 - flame };
 }
-function pole() { const S = new Build(false); S.bar(V(0, -0.1, 0), V(0, 1, 0), 0.06, 0.045, C.dark, TIMBER, 8); return S.done(); }
+// one metre high, to be stretched to about four and a half: so what is on it is drawn squashed
+function pole() {
+  const S = new Build(false), k = 1 / 4.5;
+  S.bar(V(0, -0.1, 0), V(0, 1, 0), 0.066, 0.05, C.dark, TIMBER, 10);
+  for (const y of [0.955, 0.3]) S.bar(V(0, y, 0), V(0, y + 0.035 * k, 0), 0.062 - 0.008 * (y > 0.5) + 0.004, 0.062 - 0.008 * (y > 0.5) + 0.004, IRON, 1, 10, false);
+  S.bar(V(0, 0.985, -0.09), V(0, 0.985, 0.09), 0.011, 0.011, IRON, 1, 6);
+  S.mound(0, 1 - 0.01 * k, 0, 0.062, 0.062, 0.085 * k, 4);
+  return S.done();
+}
 // a candle in a clip, one unit tall, for a tree
 function treeCandle() {
   const S = new Build(false);

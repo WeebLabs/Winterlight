@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Parts, TIMBER } from './trees.js';
 import { COLORS } from '../config.js';
-import { noise2, clamp } from '../util.js';
+import { noise2, clamp, hash2 } from '../util.js';
 import { finish, mound, tube } from './flora.js';
 
 /*
@@ -13,7 +13,7 @@ import { finish, mound, tube } from './flora.js';
 */
 
 export const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
-const tv = V(), tn = V(), n3 = new THREE.Matrix3();
+const tv = V(), tn = V(), n3 = new THREE.Matrix3(), tint = new THREE.Color();
 
 export class Shape extends Parts {
   constructor(building = false) {
@@ -35,25 +35,43 @@ export class Shape extends Parts {
   }
   at(x, y, z, turn, fn) { this.place(new THREE.Matrix4().makeRotationY(turn).setPosition(x, y, z), fn); }
 
-  // a box about (x, y, z), sx by sy by sz, turned by the angles in rot (x, y, z)
+  // A box about (x, y, z), sx by sy by sz, turned by the angles in rot (x, y, z). Its edges are
+  // rounded off a little, as nothing made of wood or stone has a perfectly sharp one: they catch the
+  // light. No two pieces of timber are quite the same colour.
   box(x, y, z, sx, sy, sz, col, kind = TIMBER, rot = null) {
     const h = [sx / 2, sy / 2, sz / 2], long = sx >= sy && sx >= sz ? 0 : sy >= sz ? 1 : 2, off = x * 3.1 + y * 1.7 + z * 2.3;
-    const M = new THREE.Matrix4();
+    const least = Math.min(sx, sy, sz), e = least < 0.028 ? 0 : Math.min(0.014, least * 0.2), M = new THREE.Matrix4();
+    if (kind === TIMBER) col = tint.copy(col).multiplyScalar(0.86 + 0.28 * hash2(Math.round(x * 97 + z * 31), Math.round(y * 89 + sx * 13), 5));
     if (rot) M.makeRotationFromEuler(new THREE.Euler(...rot));
     M.setPosition(x, y, z);
     this.place(M, () => {
-      const v = V(), n = V();
+      const v = V(), n = V(), at = {};
       for (let a = 0; a < 3; a++) {
         const b = (a + 1) % 3, c = (a + 2) % 3, along = a === long ? (h[b] > h[c] ? b : c) : long, across = 3 - a - along;
         for (const s of [-1, 1]) {
           const i0 = this.count;
           n.set(0, 0, 0).setComponent(a, s);
           for (const [p, q] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-            v.setComponent(a, s * h[a]).setComponent(b, p * h[b]).setComponent(c, q * h[c]);
+            v.setComponent(a, s * h[a]).setComponent(b, p * (h[b] - e)).setComponent(c, q * (h[c] - e));
+            const k = [0, 0, 0]; k[a] = s; k[b] = p; k[c] = q;
+            at[a + ':' + k] = this.count;
             this.vert(v, n, col, v.getComponent(along) + off, v.getComponent(across) + off * 0.37, 0, kind);
           }
           this.i.push(i0, i0 + 1, i0 + 2, i0, i0 + 2, i0 + 3);
         }
+      }
+      if (!e) return;
+      // the rounding: strips between the faces, sharing their corners, and so shaded smoothly from one to the next
+      for (let c = 0; c < 3; c++) for (const s of [-1, 1]) for (const t of [-1, 1]) {
+        const a = (c + 1) % 3, b = (c + 2) % 3, id = (f, r) => { const k = [0, 0, 0]; k[a] = s; k[b] = t; k[c] = r; return at[f + ':' + k]; };
+        const q = [id(a, -1), id(b, -1), id(b, 1), id(a, 1)];
+        if (s * t < 0) q.reverse();
+        this.i.push(q[0], q[1], q[2], q[0], q[2], q[3]);
+      }
+      for (const p of [-1, 1]) for (const q of [-1, 1]) for (const r of [-1, 1]) {
+        const k = [p, q, r], t = [at['0:' + k], at['1:' + k], at['2:' + k]];
+        if (p * q * r < 0) t.reverse();
+        this.i.push(...t);
       }
     });
   }
