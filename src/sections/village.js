@@ -3,6 +3,14 @@ import { Section } from './base.js';
 import { Decor, WARM, CLASSIC, FEAST, POST } from '../world/decor.js';
 import { rng, pick, TAU } from '../util.js';
 
+// the highest point of a shape near (x, z)
+function topOf(geo, x, z) {
+  const p = geo.attributes.position;
+  let y = 0;
+  for (let i = 0; i < p.count; i++) if (Math.abs(p.getX(i) - x) < 0.14 && Math.abs(p.getZ(i) - z) < 0.09) y = Math.max(y, p.getY(i));
+  return y;
+}
+
 /*
   A village: a street of houses either side of a wider road, with a square halfway along it.
 
@@ -33,8 +41,11 @@ export class VillageSection extends Section {
 
     /* ---- the ends of the village ---- */
     for (const x of [16, L - 16]) {
-      decor.prop(K.gate, S(x), 0.001, { turn: Math.PI / 2, lights: CLASSIC, y: T.groundH(S(x), 4.9) - 0.05 });
+      const gm = decor.prop(K.gate, S(x), 0.001, { turn: Math.PI / 2, lights: CLASSIC, y: T.groundH(S(x), 4.9) - 0.05 });
       for (const g of [-1, 1]) take(S(x), g * 4.9, 0.8);
+      // an owl might sit on its ridge, to one side
+      const off = (r() < 0.5 ? -1 : 1) * (1.3 + 1.2 * r()), c = T.sample(S(x)), top = new THREE.Vector3(off, topOf(K.gate.geo, off, 0), 0).applyMatrix4(gm);
+      this.perches.push({ p: top, yaw: Math.atan2(c.dz, -c.dx), s: S(x), lat: 0, arch: true });
     }
     decor.prop(K.signpost, S(9), side * (T.styleAt(S(9)).trailHalf + 1.3), { turn: 0.9, pile: 'post' });
 

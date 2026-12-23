@@ -54,6 +54,7 @@ export class Section {
     this.solids = [];             // houses, as boxes that stop light in the bakes (see gi.js)
     this.zones = [];              // [s, lat, radius] of places kept clear of trees and undergrowth
     this.halos = [];              // lanterns and lit trees, round which the falling snow is seen best
+    this.perches = [];            // where an owl might sit: { p, yaw, s, lat, arch }, p in its own coordinates (see wildlife.js)
     this.emit = null;             // its bulbs, as light sources for the bakes
     this.voices = [];             // things in it that make a sound: { kind, p } in its own coordinates (see sound.js)
     this.lmS0 = this.s0 - Math.floor(this.s0 / 4096) * 4096;   // s0 as the ground shader sees it
@@ -323,6 +324,16 @@ export class Section {
       const t = clamp(((s - o.s) * ds + (lat - o.lat) * dl) / L2, 0, 1), d = Math.hypot(s - o.s - t * ds, lat - o.lat - t * dl) + 0.12 * noise2(s / 0.9, lat / 0.9, sd + 181);
       G[g] += keep * (-0.15 * (1 - smoothstep(0.42, 0.72, d)) + 0.07 * Math.exp(-(((d - 0.85) / 0.22) ** 2)) + (d < 0.5 ? 0.035 * noise2(s / 0.3, lat / 0.3, sd + 183) : 0));
     });
+  }
+  // the height of the snow as it is drawn, or undefined before there is any
+  snowAt(s, lat) {
+    const y = this.groundMesh?.geometry.attributes.position.array, nl = LATS.length;
+    if (!y) return undefined;
+    const x = clamp((s - this.s0) / ROW, 0, this.length / ROW - 1e-3), i = Math.floor(x), f = x - i;
+    let a = 0, b = nl - 1;
+    while (b - a > 1) { const m = (a + b) >> 1; if (LATS[m] <= lat) a = m; else b = m; }
+    const g = clamp((lat - LATS[a]) / (LATS[b] - LATS[a]), 0, 1), h = (r, c) => y[((i + r) * nl + a + c) * 3 + 1];
+    return lerp(lerp(h(0, 0), h(0, 1), g), lerp(h(1, 0), h(1, 1), g), f);
   }
   // Clears room for something of radius r at (s, lat), and the view to it for someone coming up the trail.
   makeRoom(items, s, lat, r, view = [3, 8, 14, 20, 26]) {

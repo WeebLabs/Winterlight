@@ -25,6 +25,7 @@ const WALK = [
   ['speed', 'Walking pace', 0, 2, 1, pct],
   ['wind', 'Wind', 0, 1.25, 1, pct],
   ['mist', 'Mist', 0, 2, 1, pct],
+  ['wild', 'Wildlife', 0, 2, 1, pct],
 ];
 const SNOW = [
   ['snow', 'Amount', 0, 2, 1, pct],

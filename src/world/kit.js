@@ -1,9 +1,10 @@
 import * as THREE from 'three';
+import { coatShader } from './beast.js';
 import { makeTreeVariants, makeNeedleTexture, FILL_FADE, FAR_FADE, LOD_XF } from './trees.js';
 import { rng } from '../util.js';
 import { makeFlora, makeTwigTexture } from './flora.js';
 import { COLORS, FOG_DENSITY } from '../config.js';
-import { LAT_MAX, LAT_POW, VOL_H, SKY_L } from '../gi.js';
+import { LAT_MAX, LAT_POW, VOL_H, SKY_L, makeGIState } from '../gi.js';
 import { SHADE_GLSL } from '../shade.js';
 import { WIND, WIND_GLSL, TIE_GLSL } from './wind.js';
 import { makeThings } from './props.js';
@@ -97,6 +98,32 @@ float giLatToU(float lat) { return sign(lat) * pow(min(abs(lat) / ${LAT_MAX.toFi
 vec2 giLmUV(vec2 t) {
   vec2 f = vec2(giLatToU(t.y) * 0.5 + 0.5, clamp((t.x - uGILmS0) / uGILmLen, 0.0, 1.0));
   return (f * (uGILmDim - 1.0) + 0.5) / uGILmDim;
+}`;
+// The shadow of an animal, from its own small map (wildlife.js), and how much of the light from all
+// round it takes from the snow under it.
+const BEAST_GLSL = /* glsl */ `
+uniform highp sampler2DShadow tBeast;
+uniform mat4 uBeastM;
+uniform float uBeastOn;
+uniform int uBeastN;
+uniform vec4 uBeastA[4], uBeastB[4];
+float beastMoon(vec3 p) {
+  if (uBeastOn <= 0.0) return 1.0;
+  vec3 q = (uBeastM * vec4(p, 1.0)).xyz;
+  if (max(abs(q.x), abs(q.y)) > 0.995 || q.z < -1.0) return 1.0;
+  q = q * 0.5 + 0.5; q.z = min(q.z, 0.9999);
+  vec2 e = 1.4 / vec2(textureSize(tBeast, 0));
+  float s = texture(tBeast, q + vec3(e.x, e.y * 0.4, 0.0)) + texture(tBeast, q + vec3(-e.x * 0.4, e.y, 0.0)) + texture(tBeast, q + vec3(-e.x, -e.y * 0.4, 0.0)) + texture(tBeast, q + vec3(e.x * 0.4, -e.y, 0.0));
+  return mix(1.0, s * 0.25, uBeastOn);
+}
+float beastNear(vec3 p) {
+  float o = 1.0;
+  for (int i = 0; i < 4; i++) {
+    if (i >= uBeastN) break;
+    vec2 d = p.xz - uBeastA[i].xy, l = vec2(d.x * uBeastA[i].z - d.y * uBeastA[i].w, d.x * uBeastA[i].w + d.y * uBeastA[i].z) / uBeastB[i].xy;
+    o *= 1.0 - uBeastB[i].z * exp(-dot(l, l) * 0.8);
+  }
+  return o;
 }`;
 const SKY_LEAK = [0.030, 0.055, 0.115];
 const GLITTER = 9;           // how much brighter a flash is than the light falling on the snow
@@ -448,6 +475,7 @@ ${GLITTER_GLSL}`)
 }
 
 // onBeforeCompile hooks for the section materials (called with the material as `this`)
+function beastUniforms(sh, U) { for (const k of ['tBeast', 'uBeastM', 'uBeastOn', 'uBeastN', 'uBeastA', 'uBeastB']) sh.uniforms[k] = U[k]; }
 function glitterUniforms(sh, U) { for (const k of ['tRand', 'uPxScale', 'uSpkShift']) sh.uniforms[k] = U[k]; }
 function windUniforms(sh, U) { sh.uniforms.uWind = U.uWind; sh.uniforms.uWindT = U.uWindT; }
 function treeOBC(sh) { Object.assign(sh.uniforms, this.userData.gi.uniforms); glitterUniforms(sh, this.userData.U); sh.uniforms.tNeedle = this.userData.tex ?? this.userData.U.tNeedle; sh.uniforms.uLodNow = this.userData.U.uLodNow; windUniforms(sh, this.userData.U); treeShader(sh, false); }
@@ -499,7 +527,13 @@ function ornOBC(sh) {
   a little past the terminator, and the only shine is a slight brightening toward the moon and
   the glitter of single crystals (see glitter).
 */
+function animalOBC(sh) {
+  Object.assign(sh.uniforms, this.userData.gi.uniforms, this.userData.own);
+  beastUniforms(sh, this.userData.U);
+  coatShader(sh, { NOISE: NOISE_GLSL, DECL: GI_FRAG_DECL + BEAST_GLSL, SKY_LEAK });
+}
 function groundOBC(sh) {
+    beastUniforms(sh, this.userData.U);
     Object.assign(sh.uniforms, this.userData.gi.uniforms);
     glitterUniforms(sh, this.userData.U);
     sh.uniforms.tLattice = this.userData.U.tLattice;
@@ -517,6 +551,7 @@ uniform sampler2D tLattice;
 vec3 gMoonL, gLampL;
 ${NOISE_GLSL}
 ${GI_FRAG_DECL}
+${BEAST_GLSL}
 ${GLITTER_GLSL}
 // Random numbers come from two 256 x 256 textures, which cost far less than hashing: tRand has
 // four in each texel, and tLattice has the four at the corners of a cell of value noise. So
@@ -795,8 +830,10 @@ float windHeight(vec2 x, float fw, float trail, float bend) {
     float shOn = uGIShadeOn * (1.0 - smoothstep(12.0, 18.5, abs(vTrail.y)));
     lm.a = mix(lm.a, giSeep(sh.r, lm.a), shOn);
     sh.gb = mix(vec2(1.0), sh.gb, shOn);
+    lm.a *= beastMoon(vSpkW);
     lm.rgb += vec3(${SKY_LEAK.map((x) => x * 0.8).join(', ')}) * smoothstep(0.0, 0.12, dot(vColor, vec3(1.0)));   // the sky through the gaps in the crowns, as on the trees
     lm.rgb *= mix(sh.b, sh.g, smoothstep(0.55, 1.5, lm.r / max(lm.b, 1e-4)));
+    lm.rgb *= beastNear(vSpkW);
     reflectedLight.indirectDiffuse += lm.rgb * sky * cav * BRDF_Lambert(material.diffuseColor);
     // Wrapped, and lit a little through the snow. The floor of a hollow sees less of a low moon.
     float nl = max((dot(nW, uMoonDirW) + 0.22) / 1.22, 0.0);
@@ -845,6 +882,9 @@ export function makeKit() {
     tNeedle: { value: makeNeedleTexture() },
     ...randomTextures(),
     uWind: { value: new THREE.Vector4() }, uWindT: { value: 0 },   // set by Wind.update (wind.js)
+    // the animals' shadow map, and the darkness under up to four of them (wildlife.js)
+    tBeast: { value: null }, uBeastM: { value: new THREE.Matrix4() }, uBeastOn: { value: 0 }, uBeastN: { value: 0 },
+    uBeastA: { value: [0, 1, 2, 3].map(() => new THREE.Vector4()) }, uBeastB: { value: [0, 1, 2, 3].map(() => new THREE.Vector4()) },
     uLodNow: { value: 0 },         // wall clock (s) for trees changing level of detail
   };
 
@@ -855,6 +895,17 @@ export function makeKit() {
   /* ---- per-section materials ----
      Each section has its own baked lighting, so it gets its own materials. Their onBeforeCompile
      functions are shared, so every section's materials use the same compiled shaders. */
+  // Animals move between sections, so theirs has its own copy of the lighting's uniforms, which
+  // wildlife.js points at the section each one is in.
+  function animalMaterial(hair) {
+    const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, alphaToCoverage: true }), gi = {};
+    for (const [k, u] of Object.entries(makeGIState().uniforms)) gi[k] = { value: u.value };
+    m.userData.gi = { uniforms: gi };
+    m.userData.U = U;
+    m.userData.own = { uFade: { value: 1 }, uHair: { value: hair }, uShine: { value: 1 } };
+    m.onBeforeCompile = animalOBC;
+    return m;
+  }
   const FOLIAGE = {
     vertexColors: true, roughness: 0.88, metalness: 0,
     side: THREE.DoubleSide, alphaTest: 0.5, alphaToCoverage: true,
@@ -1204,5 +1255,5 @@ export function makeKit() {
 
   const things = makeThings(flora.lantern[0].flame.y);
 
-  return { U, trees, flora, things, windowMat, smokeMat, coneGeo, coneMat, glassMat, sectionMaterials, bulbMat, hazeMat, quad, ornGeo, wireMat, starGeo, starMat };
+  return { U, trees, flora, things, windowMat, smokeMat, coneGeo, coneMat, glassMat, sectionMaterials, animalMaterial, bulbMat, hazeMat, quad, ornGeo, wireMat, starGeo, starMat };
 }

@@ -194,6 +194,11 @@ export class Sound {
   // something happened in the scene: a branch shed its snow, or a lantern squeaked
   cue(kind, p, force, cam) {
     if (kind === 'shed') this.at('shed', p, cam, { gain: force, rate: 1.15 - 0.25 * force + 0.1 * Math.random(), wet: 0.16 });
+    else if (kind === 'owl') {
+      // one on a lamp close by, still soft; the far one keeps quiet for a while
+      this.at('owl', p, cam, { gain: 2.1, rate: force, wet: 0.7, dull: 2600 }, 60);
+      this.owlAt = Math.max(this.owlAt, this.t + 45);
+    } else if (kind === 'pad') this.at('step', p, cam, { gain: force, rate: 1.25 + 0.3 * Math.random(), wet: 0.08, dull: 5000 }, 30);
     else if (kind === 'creak' && Math.random() < 0.6 && Math.hypot(p.x - cam.position.x, p.z - cam.position.z) < 22) this.at('creak', p, cam, { gain: 0.3 + 0.7 * force, rate: 0.92 + 0.16 * Math.random(), wet: 0.12 });
   }
 

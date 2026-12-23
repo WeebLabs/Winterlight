@@ -45,6 +45,8 @@ function mixStyle(a, b, t) {
   return o;
 }
 
+const loc = {};
+
 export class Track {
   constructor(kit, root, opts) {
     this.kit = kit;
@@ -311,6 +313,20 @@ export class Track {
     out.y = this.groundH(s, lat);
     return out;
   }
+  // the reverse: how far along the trail and to its left a place of the world is. s is a guess at it.
+  locate(x, z, s) {
+    let c;
+    for (let k = 0; k < 4; k++) {
+      c = this.sample(s, loc);
+      const d = (x - c.x) * c.dx + (z - c.z) * c.dz;
+      s += d;
+      if (Math.abs(d) < 0.002) break;
+    }
+    c = this.sample(s, loc);
+    return { s, lat: (x - c.x) * c.nx + (z - c.z) * c.nz };
+  }
+  // the turn that points x along the trail
+  headingYaw(s) { const h = this.headingAt(s); return Math.atan2(Math.cos(h), Math.sin(h)); }
   // how far from the centreline trees may stand at s
   clearAt(s) {
     const st = this.styleAt(s);

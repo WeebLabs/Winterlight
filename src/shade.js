@@ -98,7 +98,7 @@ const add = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, 
 const UP = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), sph = new THREE.Vector3();
 const halton = (i, b) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; };
 
-function depthTarget(w, h, compare) {
+export function depthTarget(w, h, compare) {
   const t = new THREE.WebGLRenderTarget(w, h, { format: THREE.RedFormat, type: THREE.UnsignedByteType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
   t.depthTexture = new THREE.DepthTexture(w, h, compare ? THREE.UnsignedShortType : THREE.UnsignedIntType);
   if (compare) { t.depthTexture.compareFunction = THREE.LessEqualCompare; t.depthTexture.minFilter = t.depthTexture.magFilter = THREE.LinearFilter; }

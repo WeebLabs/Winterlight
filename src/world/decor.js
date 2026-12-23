@@ -217,6 +217,9 @@ export class Decor {
     hang.add(turn);
     sec.group.add(post, hang);
     sec.piles.push({ kind: 'post', s, lat, size: 1, r: 0.055 });
+    // the top of the post, or of the crook, where an owl might sit, facing the trail and who comes along it
+    const top = new THREE.Vector3(...(street ? [0, 3.13, 0] : L === sec.kit.flora.lantern[1] ? [0.19, 2.25, 0] : [0, 2.2, 0])).applyMatrix4(m);
+    sec.perches.push({ p: top, yaw: Math.atan2(g * c.nz + 0.8 * c.dz, -g * c.nx - 0.8 * c.dx), s, lat });
     this.glow(f, 1.1, 0.03);
     sec.halos.push({ kind: 0, p: f });
     this.swing(hang);

@@ -4,6 +4,7 @@ import { makeSky } from './world/sky.js';
 import { drawRange } from './world/range.js';
 import { Snowfall, Powder } from './world/snowfall.js';
 import { Wind } from './world/wind.js';
+import { Wildlife } from './world/wildlife.js';
 import { Sound } from './sound.js';
 import { Track } from './track.js';
 import { GIBaker, makeGIState } from './gi.js';
@@ -24,6 +25,7 @@ window.__winterStarted = true;
    ?freeze        hold still (for screenshots)
    ?sound         try to start the sound without waiting for a click
    ?nosound       no sound at all
+   ?meet=KIND     meet a fox, deer, hare or owl right away
    ?grade=ID      start with this colour grade (the ids are in src/grade.js)
 */
 const q = new URLSearchParams(location.search);
@@ -80,6 +82,7 @@ track.onDropped = (sec) => baker.cancel(sec);
 const snow = new Snowfall(kit);
 const powder = new Powder(kit);
 scene.add(snow.object, powder.points);
+const wildlife = new Wildlife(kit, track, scene);
 // things in the scene that make a sound report it here
 const sound = q.has('nosound') || opts.freeze ? null : new Sound();
 kit.cue = powder.cue = (kind, p, force) => sound?.cue(kind, p, force, camera);
@@ -160,6 +163,7 @@ canvas.addEventListener('pointerup', (e) => {
   ptr.set((e.clientX / window.innerWidth) * 2 - 1, 1 - (e.clientY / window.innerHeight) * 2);
   caster.setFromCamera(ptr, camera);
   const hit = powder.pick(track, caster.ray);
+  if (wildlife.pick(caster.ray)) return;
   if (hit) powder.shed(hit.sec, hit.it, hit.u, camera);
   else if (caster.ray.direction.y > 0.12) sky.userData.shoot(caster.ray.direction.clone());
 });
@@ -175,6 +179,7 @@ const settings = new Settings({
       else if (name === 'flakeBright') snow.bright = v;
       else if (name === 'flakeGlow') snow.glow = v;
       else if (name === 'flakeSize') snow.size = v;
+      else if (name === 'wild') wildlife.amount = v;
       else if (name === 'wind') wind.calm = calm * v;
       else if (name === 'sharp') {
         fixed = v !== 'auto';
@@ -292,12 +297,14 @@ function warmupGroup() {
   g.add(inst(kit.things.ice[0].glass, kit.glassMat), inst(kit.things.cabin.glass, kit.windowMat), inst(cone, kit.coneMat), new THREE.Mesh(new THREE.BufferGeometry(), kit.smokeMat));
   const empty = new THREE.BufferGeometry();
   const ground = new THREE.Mesh(empty, mats.ground);
+  g.add(...wildlife.warm());
   g.add(ground, new THREE.Mesh(kit.starGeo, kit.starMat), new THREE.Points(empty, kit.bulbMat),
     new THREE.Mesh(empty, kit.hazeMat), new THREE.LineSegments(empty, kit.wireMat));
   g.traverse((o) => { o.frustumCulled = false; });
   return g;
 }
 
+let meet = q.get('meet');
 let last = performance.now(), clock = 0, simT = 0, frame = 0;
 const titleBar = document.getElementById('title-bar');
 let ready = false, startT = 0;
@@ -320,6 +327,7 @@ async function start() {
     renderer.setRenderTarget(post.sceneRT);
     await renderer.compileAsync(scene, camera);
     renderer.setRenderTarget(null);
+    await wildlife.compile(renderer);
     for (const m of baker.programs) {
       baker.quad.material = m;
       await renderer.compileAsync(baker.quadScene, baker.cam);
@@ -380,8 +388,11 @@ function loop(now) {
   sky.userData.update(simT, dt, camera);
   snow.update(simT, camera, track, here, wind);
   powder.update(simT, camera, track, here, wind);
+  wildlife.update(paused ? 0 : dt, camS, camera, paused ? 0 : opts.speed * opts.pace);
+  if (meet && !paused && (meet === 'owl' ? wildlife.kinds.owl && !wildlife.owl && wildlife.perch(true) : wildlife.call(meet, true))) meet = null;
   sound?.update(dt, { wind, camera, track, camS, paused });
   settings.update(dt, clock);
+  wildlife.shadow(renderer);
   post.render(clock);
   const job = baker.jobs[0];
   baker.step(raw, 1, !!job && job.sec.s0 < camS + 200);
@@ -402,5 +413,5 @@ function loop(now) {
 }
 
 // for debugging from the console
-window.__winter = { THREE, renderer, scene, camera, track, kit, post, baker, sky, snow, powder, wind, sound, settings, placeCamera, look: opts.look, get s() { return camS; }, set s(v) { camS = v; } };
+window.__winter = { THREE, renderer, scene, camera, track, kit, post, baker, sky, snow, powder, wildlife, wind, sound, settings, placeCamera, look: opts.look, get s() { return camS; }, set s(v) { camS = v; } };
 start();

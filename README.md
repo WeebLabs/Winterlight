@@ -37,6 +37,7 @@ Then open `http://localhost:8766`.
 | `?sound` | Starts the sound without waiting for a click, where the browser allows it |
 | `?nosound` | No sound at all |
 | `?grade=ID` | Starts with that colour grade (`winterlight`, `golden`, `rose`, `violet`, `teal`, `forest`, `slate`, `postcard`, `deep`) |
+| `?meet=KIND` | Meets a `fox`, `deer`, `hare` or `owl` as soon as it can |
 | `?diag` | Logs start-up timings and long frames to the console and `window.__diag` |
 
 ## Settings
@@ -46,7 +47,7 @@ Move the mouse and a button appears in the bottom right corner. It opens a panel
 - **Colour grade.** Nine of them, each shown on the view as it is now.
 - **Picture.** Brightness, contrast, colour, warmth, glow, film grain and resolution. Left on Automatic, the resolution drops only when frames take too long.
 - **Falling snow.** How much there is, how bright and how large the flakes are, and how much they glow near lights.
-- **The walk.** Pace, wind and mist.
+- **The walk.** Pace, wind, mist, and how often animals are met.
 - **Sound.** On or off, and the volume.
 
 What you choose is remembered between visits. Reset puts everything but the sound back. `?freeze` ignores the remembered settings, so screenshots always come out the same.
@@ -147,7 +148,7 @@ All the sound is synthesised, so there are no sound files. `src/voices.js` makes
 - **Wind.** Filtered pink noise: a low body, the sough of the needles, whose pitch rises with the gust, and a thin hiss at its height. Each ear listens to the gusts 13 m out on its own side, so a gust crosses from one side to the other as the trees bend.
 - **Footsteps.** Hundreds of tiny clicks and a creak of packing snow, in time with the distance walked. They are deeper and duller where a drift covers the trail.
 - **Things in the scene.** Snow sliding from a branch, baubles touching when a gust stirs a decorated tree, and lantern hooks squeaking after a wide swing. Each is placed where it happens, and is fainter and duller with distance. A village's church bell strikes six slow notes as one comes near.
-- **An owl,** far off, every few minutes, between gusts.
+- **An owl,** far off, every few minutes, between gusts. One sitting near the trail hoots softly from where it sits.
 
 `GAIN` in `src/sound.js` sets the balance. The volume and whether the sound is on are remembered between visits. Sound stops while the page is hidden.
 
@@ -230,6 +231,22 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 - **Walking.** Over 40 s at 1600 × 900 and twice the usual speed, with sections baking along the way, no frame in 2,400 took longer than 20 ms. This still held with the wind and the sound on. Since the latest work on the boughs and the deeper forest, four of eight walks of 1,000 to 1,500 frames had no slow frame, two had 1 and 8, and two had 95 and 151, one of those while other captures ran. The GPU was shared with other work throughout, and none of the seven walks of the version before showed any, so this needs repeating on an idle machine.
 - **High refresh rates.** At 3024 × 1964 a frame takes longer than the 8.3 ms that 120 Hz allows, so expect 60 Hz there. The walk has not been timed on a 120 Hz display since these changes.
 
+## Wildlife
+
+`src/world/wildlife.js` decides who is met and when: something every 55 to 130 m, the first within 40 m of the start. In villages only foxes and owls appear. Clicking an animal startles it.
+
+- **Fox.** Comes out of the trees about ten metres ahead, usually stops at the edge of the trail to look, then darts across, low and fast.
+- **Deer.** A doe, a pair, a doe with a fawn, or a stag, at the edge of the trees and never on the trail. They raise their heads as the walker comes near, then walk off into the forest. Places are chosen where trees do not hide them, by a light if there is one.
+- **Hare.** Sits beside the trail in its white winter coat and bolts.
+- **Snowy owl.** On a lamp post, a lantern or a village's entrance arch. Its head follows the walker, it blinks, and now and then it hoots. Some fly off when one comes close.
+
+How they are made:
+
+- **Bodies** (`src/world/animals.js`, `src/world/beast.js`). Each is described by a skeleton and a few dozen rounded cones, which are run together into one skin. Fur is that skin drawn again up to 11 times, each layer farther out with fewer hairs. They are built in small steps once the walk has begun.
+- **Movement** (`src/world/creature.js`). Nothing is recorded. A planted foot stays where it is until its turn to step, and the legs, back, neck and tail follow from the feet and the ground.
+- **Light.** They read the baked light where they stand. They cast shadows in moonlight, darken the snow under them, and leave footprints.
+- **Cost.** At 1600 × 900, about 0.2 ms a frame when none is near, on top of about 9.5 ms, and 2 ms more with three deer seven metres away. The script takes about 0.15 ms a frame.
+
 ## Mist, bloom and sky
 
 - **Mist** (`src/post.js`). At a quarter of the resolution, each view ray is marched through the air, picking up the light the baker stored in the probe grids. The halo round a lit tree and the shafts of moonlight between trunks are therefore the path-traced light itself. Near the trail, the shafts have the true outlines of trees and roofs, from the moon's depth map, and some light strays into their shadows. The mist gathers in slowly drifting banks. `MIST` in `src/config.js` sets how thick it is. The scene's own fog still does the dimming with distance.
@@ -267,4 +284,8 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 | `src/world/range.js` | The mountains and distant forest, drawn once at start-up |
 | `src/world/flakes.js` | The snowflake drawings |
 | `src/world/snowfall.js` | Falling snow, and the snow shed by branches |
+| `src/world/wildlife.js` | Which animals are met, where, and what they do; their tracks and shadows |
+| `src/world/creature.js` | How they move: legs, gaits, head and tail, and the owl |
+| `src/world/animals.js` | The shapes and coats of the deer, fox, hare and owl |
+| `src/world/beast.js` | Builds a body and its fur from such a description |
 | `tools/serve.py` | The development server, with caching off |
