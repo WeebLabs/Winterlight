@@ -141,13 +141,25 @@ The snow is modelled on photographs of real trails and on how wind moves snow. S
 
 **Around things** (`Section.driftAround`). Conifers have a hollow around the trunk and a lumpy ring where the branches shed snow. Boulders, shrubs and posts gather a mound and trail a tapering tail downwind, with a hollow scoured in front of the solid ones. All of it is stronger where the wind is.
 
+**At the foot of bare trunks** (`Section.bankTrunks`). The strip of ground is too coarse for shapes this small, so each pine, birch, dead tree and lamp post gets a finer patch of ground of its own. It uses the ground's material and lightmap, and flattens out into the strip at its rim, so no edge shows. The snow is banked higher on some sides than others, runs out over the buried roots, and leaves a dark crease along the bark.
+
 **Fine detail** (the ground shader in `src/world/kit.js`). People tread in each other's steps, so the boot prints run in two beaten paths, one for each way, with fresh prints over old ones. The snow between them is packed smooth. Some stretches have a sled's runners, or a child's prints wandering from side to side. Loose crumbs lie along the paths and the broken edges. It is a height field that bends the normal, and each kind of detail fades out as it shrinks toward a pixel. Ground seen at a shallow angle has long, thin pixels, so the fading goes by a size between their length and their width (`footprint`): by length alone, all but the nearest snow would lose its detail and look smeared.
 
 The grain of the powder (`powder`) covers everything. It is three octaves of noise that are always about as fine as the pixels can hold, the finest fading in and the coarsest out as the camera comes nearer, so the snow is powdery at any distance. On a steep bank it is laid on from the sides as well as from above, so it is not drawn out down the slope.
 
 The shader's random numbers come from two small textures, because hashing them made the shader much slower.
 
-**Light.** Lying snow is matt. The shading wraps a little past the terminator, as light does in snow, and brightens slightly toward the moon. The only sparkle is the glints of single crystals.
+**Light.** Lying snow is matt. The shading wraps a little past the terminator, as light does in snow, and brightens slightly toward the moon. The only shine is the glitter.
+
+**Glitter** (`glitter` in `src/world/kit.js`). Snow is strewn with flat ice crystals that act as tiny mirrors. Each flashes when the angle between the eye and a light is just right, so the snow glitters as the camera moves and is still when the camera is.
+
+- Every crystal has a fixed place, a brightness and a random vector, which decides the viewing directions it flashes in. At walking pace a flash lasts roughly 0.1 to 0.4 s, longer in the distance.
+- They are sparse, and only a few are bright. They are thicker in some patches than in others, and sparse where the trail is trodden.
+- They take the baked light: blue from the moon, warm from the lamps, none in deep shadow. They fade out between 22 m and 45 m.
+- The spacing follows the size of a pixel, and each crystal is drawn as a round point no more than about a pixel wide, so it does not smear on ground seen at a shallow angle.
+- Snow lying on boulders, stumps, roofs and benches glitters too; snow on the branches does not.
+
+`GLITTER_SHARE` sets how many crystals there are, and `GLITTER` how bright they are. The idea of seeding sparkles on a grid fixed in the world comes from Wang and Bowles, *A Robust and Flexible Real-Time Sparkle Effect* (2016).
 
 The camera follows `walkH`, the ground evened out over a stride or two, so it does not jolt over the bumps. New sections are built about 2 ms at a time over many frames.
 

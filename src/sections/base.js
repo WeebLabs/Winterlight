@@ -21,7 +21,7 @@ const ROW = 0.25;       // length of the strip's rows along the trail (m)
 const LATS = [...LAT_HALF.slice(1).reverse().map((x) => -x), ...LAT_HALF];
 const UP = new THREE.Vector3(0, 1, 0);
 const qLean = new THREE.Quaternion(), axis = new THREE.Vector3();
-const q = new THREE.Quaternion(), sc = new THREE.Vector3(), w = {};
+const q = new THREE.Quaternion(), sc = new THREE.Vector3(), v3 = new THREE.Vector3(), w = {};
 const cc = new THREE.Color(), cp = new THREE.Vector3(), pv = new THREE.Matrix4();
 const frustum = new THREE.Frustum(), sph = new THREE.Sphere();
 const LOD_FULL = 14;    // trees nearer than this (m) get the full geometry
@@ -165,6 +165,87 @@ export class Section {
     this.group.add(mesh);
     yield;
     this.scatterClods(G, nl);
+    yield;
+    yield* this.bankTrunks({ pos, nor, col, edge }, ns, nl, sOff);
+  }
+
+  // The snow at the foot of bare trunks. The strip is too coarse for shapes this small, so each
+  // trunk gets a finer patch of ground of its own, in the ground's material and lit by the same
+  // lightmap. The patch starts from the strip's own surface, normals and colours and flattens out
+  // into them at its rim, so there is no edge to see. The snow is not a cone: it is banked up on
+  // some sides, more where the wind drives it, and hardly at all on others; it runs out over the
+  // buried roots; and it stops just short of the bark, which leaves a dark crease.
+  *bankTrunks(A, ns, nl, sOff) {
+    const T = this.track, sd = T.seed, pos = [], nor = [], col = [], trl = [], edge = [], idx = [], c = {}, W = [0, 0, 0, 0], K = [0, 0, 0, 0];
+    // where (s, lat) lies on the strip: the corners of its cell and the weight of each. It must
+    // pick the same triangle as the strip draws, or the patch would dip in and out of it.
+    const find = (s, lat) => {
+      const x = (s - this.s0) / ROW, i = clamp(Math.floor(x), 0, ns - 1), f = x - i;
+      let j = 0;
+      while (j < nl - 2 && LATS[j + 1] < lat) j++;
+      const g = (lat - LATS[j]) / (LATS[j + 1] - LATS[j]);
+      K[0] = i * nl + j; K[1] = K[0] + nl; K[2] = K[0] + 1; K[3] = K[1] + 1;
+      const y = (k) => A.pos[K[k] * 3 + 1];
+      if (Math.abs(y(0) - y(3)) < Math.abs(y(1) - y(2))) {
+        if (f >= g) { W[0] = 1 - f; W[1] = f - g; W[2] = 0; W[3] = g; } else { W[0] = 1 - g; W[1] = 0; W[2] = g - f; W[3] = f; }
+      } else if (f + g <= 1) { W[0] = 1 - f - g; W[1] = f; W[2] = g; W[3] = 0; } else { W[0] = 0; W[1] = 1 - g; W[2] = 1 - f; W[3] = f + g - 1; }
+    };
+    const get = (a, n, k) => W[0] * a[K[0] * n + k] + W[1] * a[K[1] * n + k] + W[2] * a[K[2] * n + k] + W[3] * a[K[3] * n + k];
+    const feet = [];
+    for (const it of this.items) {
+      if (it.dead || it.v.o.base <= 0.13 || Math.abs(it.lat) > 45) continue;
+      T.worldAt(it.s, it.lat, w);
+      feet.push([it.s, it.lat, it.v.trunkR(Math.max(0, w.y - it.pos.y) / it.H) * it.H * it.wf]);
+    }
+    for (const o of this.piles) if (o.r) feet.push([o.s, o.lat, o.r]);
+    let spent = 0;
+    for (const [s0, lat0, tr] of feet) {
+      if ((spent += Math.abs(lat0) < 15 ? 3 : 1) > 6) { spent = 0; yield; }
+      const near = Math.abs(lat0) < 15, S = near ? 26 : 13, rings = near ? [-0.2, 0, 0.05, 0.13, 0.25, 0.42, 0.66, 1] : [-0.2, 0.03, 0.2, 0.5, 1];
+      const h = (n) => hash2(Math.round(s0 * 64), Math.round(lat0 * 64) + n * 7919, sd + 211), wd = T.windAt(s0);
+      const big = clamp(tr / 0.3, 0.3, 1.25), reach = (0.42 + 0.4 * h(0)) * (0.45 + 0.55 * big) + 0.12, n0 = h(1) * 90;
+      const roots = Array.from({ length: 3 + Math.floor(h(2) * 3) }, (_, k, n = 4) => [(k + 0.7 * h(3 + k)) / n * TAU + n0, 0.4 + 0.6 * h(10 + k)]);
+      // height over the strip at (ds, dl) metres from the trunk's middle
+      const bank = (ds, dl) => {
+        const r = Math.hypot(ds, dl), d = r - tr, f = clamp(d / reach, 0, 1), a = Math.atan2(dl, ds), ux = ds / (r + 1e-6), uy = dl / (r + 1e-6);
+        const up = 0.5 - 0.5 * (ux * wd.along + uy * wd.left), n = 0.5 + 0.9 * noise2(ux * 1.1 + n0, uy * 1.1, sd + 213);
+        let y = (0.035 + 0.21 * clamp(n * (0.55 + 0.9 * up * wd.expo), 0, 1)) * big * Math.exp(-((Math.max(d, 0) / (reach * (0.26 + 0.2 * n))) ** 1.25));
+        for (const [ar, k] of roots) y += 0.075 * k * big * Math.exp(-(((Math.cos(a - ar) - 1) / 0.09) ** 2) - Math.max(d, 0) / (reach * 0.5 * k));
+        y += 0.028 * noise2(ds / 0.21 + n0, dl / 0.21, sd + 215) + 0.014 * noise2(ds / 0.09, dl / 0.09 + n0, sd + 217);
+        y -= 0.07 * big * (1 - smoothstep(-0.02, 0.05 + 0.03 * n, d));   // the crease along the bark
+        return y * (1 - smoothstep(0.55, 1, f)) - 0.012 * smoothstep(0.8, 1, f);
+      };
+      // The strip is squeezed or stretched along the trail on the inside and outside of a bend.
+      T.sample(s0, c);
+      find(s0 + 0.2, lat0); const ax = get(A.pos, 3, 0), az = get(A.pos, 3, 2);
+      find(s0 - 0.2, lat0); const pull = 0.4 / Math.max(0.05, Math.hypot(ax - get(A.pos, 3, 0), az - get(A.pos, 3, 2)));
+      const base = pos.length / 3;
+      for (const q0 of rings) for (let k = 0; k <= S; k++) {
+        const a = (k % S) / S * TAU, r = q0 < 0 ? tr * (1 + q0) : tr + reach * q0 * (0.82 + 0.18 * Math.sin(a * 2 + n0) * q0), ds = Math.cos(a) * r, dl = Math.sin(a) * r;
+        find(s0 + ds * pull, lat0 + dl);
+        const y = bank(ds, dl), e = 0.02, gs = (bank(ds + e, dl) - bank(ds - e, dl)) / (2 * e), gl = (bank(ds, dl + e) - bank(ds, dl - e)) / (2 * e);
+        pos.push(get(A.pos, 3, 0), get(A.pos, 3, 1) + y, get(A.pos, 3, 2));
+        // the strip's normal, tipped by the slope of the bank
+        const ny = get(A.nor, 3, 1), fl = 1 - smoothstep(0.75, 1, q0);
+        v3.set(get(A.nor, 3, 0) - ny * fl * (gs * c.dx + gl * c.nx), ny, get(A.nor, 3, 2) - ny * fl * (gs * c.dz + gl * c.nz)).normalize();
+        nor.push(v3.x, v3.y, v3.z);
+        // the trunk hides part of the sky, which the bake does not see
+        const d = Math.max(0, r - tr), dark = 1 - (0.42 * Math.exp(-d / 0.07) + 0.2 * Math.exp(-d / 0.3)) * (1 - q0 * q0);
+        for (let m = 0; m < 3; m++) col.push(get(A.col, 3, m) * (q0 < 0 ? 0.4 : dark));
+        trl.push(s0 + ds * pull - sOff, lat0 + dl);
+        edge.push(get(A.edge, 2, 0), get(A.edge, 2, 1));
+      }
+      for (let i = 0; i < rings.length - 1; i++) for (let k = 0; k < S; k++) {
+        const P = base + i * (S + 1) + k, Q = P + S + 1;
+        idx.push(P, Q, P + 1, P + 1, Q, Q + 1);
+      }
+    }
+    if (!idx.length) return;
+    const geo = new THREE.BufferGeometry();
+    for (const [name, a, n] of [['position', pos, 3], ['normal', nor, 3], ['color', col, 3], ['aTrail', trl, 2], ['aEdge', edge, 2]]) geo.setAttribute(name, new THREE.Float32BufferAttribute(a, n));
+    geo.setIndex(idx);
+    geo.computeBoundingSphere();
+    this.group.add(new THREE.Mesh(geo, this.mats.ground));
   }
 
   // How snow gathers around something standing in it, added to the grid of heights G.
@@ -476,7 +557,7 @@ export class Section {
           const a = clear + 0.6 + h(81) * 18, H = 4 + 6.5 * h(82);
           if (free(s, side * a, 0.4, 0.8)) {
             put(F.snag, h(83), s, side * a, H, H, h(84) * TAU, 1, 0.1, 0.35, 0.02 + 0.12 * h(85) ** 2);
-            this.piles.push({ kind: 'post', s, lat: side * a, size: 1 });
+            this.piles.push({ kind: 'post', s, lat: side * a, size: 1, r: 0.026 * H });
             solid.push([s, side * a, 0.3]);
           }
         }
@@ -484,7 +565,7 @@ export class Section {
           const a = clear + 0.6 + h(51) ** 1.4 * 22, H = 7 + 7 * h(52);
           if (free(s, side * a, 0.3, 0.55)) {
             put(F.birch, h(53), s, side * a, H, H, h(54) * TAU, 0.9 + 0.2 * h(55), 0.15, 1.5);
-            this.piles.push({ kind: 'post', s, lat: side * a, size: 1 });
+            this.piles.push({ kind: 'post', s, lat: side * a, size: 1, r: 0.013 * H });
           }
         }
         for (let k = 0; k < 4; k++) {

@@ -689,32 +689,19 @@ export class FirVariant {
     // The trunk, flared at the foot. An old pine's bark turns from grey to a flaking orange brown
     // up the stem. A broken one ends in splinters.
     {
-      const seen = o.base > 0.14, rings = seen ? [0, 0.02, 0.06, 0.2, 0.45, 0.7, 0.92] : [0, 0.05, 0.92], sides = seen ? [12, 9, 6, 5, 4][level] : 6, start = plain.count;
+      const seen = o.base > 0.14, rings = seen ? [0, 0.02, 0.06, 0.2, 0.45, 0.7, 0.92] : [0, 0.05, 0.92], sides = seen ? [18, 13, 7, 5, 4][level] : 6, start = plain.count;
       for (const y0 of rings) {
         const y = Math.min(y0, o.snap), tr = this.trunkR(y);
         col.copy(COLORS.bark).lerp(COLORS.pine, o.round * smoothstep(0.12, 0.5, y));
         for (let k = 0; k <= sides; k++) {
           const a = (k / sides) * TAU, jag = y0 >= o.snap && level < 3 ? 0.05 * Math.abs(Math.sin(k * 2.7 + 1)) : 0;
-          v.set(Math.cos(a) * tr, y - 0.01 + jag, Math.sin(a) * tr);
-          plain.vert(v, n.set(Math.cos(a), 0, Math.sin(a)), col, 0, 0, 0, BARK);
+          // the tops of the roots swell out of a foot that shows, and snow clings to the bark there
+          const foot = seen ? Math.max(0, 1 - y0 / 0.05) : 0, R = tr * (1 + 0.30 * foot * Math.max(0, Math.sin((k % sides) / sides * TAU * 3 + o.trunk * 900)) ** 2);
+          v.set(Math.cos(a) * R, y - 0.01 + jag, Math.sin(a) * R);
+          plain.vert(v, n.set(Math.cos(a), 0, Math.sin(a)), col, 0, 0, foot, BARK);
         }
       }
       plain.grid(start, rings.length, sides + 1);
-      // snow banked against the foot of a bare trunk, a little higher on some sides
-      if (o.base > 0.25 && level < 3) {
-        const s0 = snow.count, S = level ? 9 : 14, foot = [[0.9, 0.026, 1], [1.25, 0.0225, 0.9], [1.8, 0.0165, 0.75], [3.1, 0.0, 0.4]];
-        for (const [f, y, crest] of foot) {
-          for (let k = 0; k <= S; k++) {
-            const a = (k % S) / S * TAU, up = 0.0032 * Math.sin(a + o.trunk * 900) + 0.0013 * Math.sin(a * 3 + 1), tr = this.trunkR(0.02) * f * (1 + 0.12 * Math.sin(a * 2 + 2));
-            v.set(Math.cos(a) * tr, y + up * (1.2 - f / 2.9), Math.sin(a) * tr);
-            snow.vert(v, n.set(Math.cos(a) * 0.6, 1, Math.sin(a) * 0.6).normalize(), COLORS.snow, 0, 0, 1, 2 + crest);
-          }
-        }
-        for (let i = 0; i < foot.length - 1; i++) for (let k = 0; k < S; k++) {
-          const A = s0 + i * (S + 1) + k, B = A + S + 1;
-          snow.i.push(A, A + 1, B, A + 1, B + 1, B);
-        }
-      }
       for (const st of this.stubs) {
         if (level > 2 || (level === 2 && st.k > 0.35) || st.y > o.snap) continue;
         const s0 = plain.count, tr = this.trunkR(st.y) * 0.8, r0 = 0.0011 + st.len * 0.012;

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { makeTreeVariants, makeNeedleTexture, FILL_FADE, FAR_FADE, LOD_XF } from './trees.js';
 import { rng } from '../util.js';
 import { makeFlora, makeTwigTexture } from './flora.js';
-import { COLORS, FOG_DENSITY, MOON_DIR } from '../config.js';
+import { COLORS, FOG_DENSITY } from '../config.js';
 import { LAT_MAX, LAT_POW, VOL_H } from '../gi.js';
 import { WIND, WIND_GLSL, TIE_GLSL } from './wind.js';
 import { makeThings } from './props.js';
@@ -61,6 +61,49 @@ vec2 giLmUV(vec2 t) {
   vec2 f = vec2(giLatToU(t.y) * 0.5 + 0.5, clamp((t.x - uGILmS0) / uGILmLen, 0.0, 1.0));
   return (f * (uGILmDim - 1.0) + 0.5) / uGILmDim;
 }`;
+const GLITTER = 9;           // how much brighter a flash is than the light falling on the snow
+const GLITTER_SHARE = 0.10;  // how many of the places for a crystal hold one, 0 to 1
+// Glitter. Snow is strewn with flat crystals, each a tiny mirror: it flashes when the angle between
+// the eye and one of the lights is just right, and goes dark again as the viewer moves on. Every
+// crystal has a place, a brightness and a random vector; the direction to the eye, turned along
+// that vector, runs it through its flashes, as if past a row of lights. So nothing flickers by
+// itself: the snow glitters only as the camera moves, quickly close by and slowly far off.
+//
+// x is the place on the ground (repeating every 256 m), with its screen derivatives, V the way to
+// the eye, and the last two the light of the moon and of the lamps there. As with the powder, cells
+// of one crystal each keep to a size in pixels, two octaves fading into each other, and a crystal
+// is always drawn as a round point of about a pixel, however the ground is tilted.
+const GLITTER_GLSL = /* glsl */ `
+uniform sampler2D tRand;
+uniform float uPxScale;
+// four random numbers for each whole i, from a 256 x 256 texture (much cheaper than hashing)
+vec4 rand4(vec2 i, float seed) { return texelFetch(tRand, ivec2(mod(i + seed * vec2(37.0, 101.0), 256.0)), 0); }
+vec3 glitter(vec2 x, vec2 dx, vec2 dy, vec3 V, vec3 moonL, vec3 lampL) {
+  float det = dx.x * dy.y - dx.y * dy.x, big = max(1.0, uPxScale / 1100.0), size = sqrt(big);
+  if (abs(det) < 1e-12) return vec3(0.0);
+  mat2 toPx = mat2(dy.y, -dx.y, -dy.x, dx.x) / det;
+  float m = max(length(dx), length(dy)), L = max(log2(max(sqrt(abs(det)), m * 0.3) * 6.0 * big), -7.0), l0 = floor(L), t = L - l0;
+  vec3 sum = vec3(0.0);
+  for (int k = 0; k < 2; k++) {
+    float l = l0 + float(k), c = exp2(l);
+    vec2 p = x / c, i = floor(p), im = mod(i, 256.0 / c), at = im + floor(im / 256.0) * vec2(59.0, 23.0);
+    vec4 h = rand4(at, 91.0 + l);
+    vec2 px = toPx * ((p - i - 0.5 - (h.xy - 0.5) * 0.7) * c) / size;
+    float spot = exp(-dot(px, px) * 3.2);
+    if (spot < 0.02) continue;
+    vec4 g = rand4(at.yx, 131.0 + l);
+    if (g.w < 1.0 - ${GLITTER_SHARE.toFixed(2)}) continue;   // most cells hold no crystal worth seeing
+    float flash = pow(0.5 + 0.5 * cos(dot(V, vec3(h.zw, g.x) - 0.5) * 56.0 + g.y * 6.2832), 30.0);
+    // a few are far brighter than the rest, and split the light a little into its colours
+    float b = (g.w - 1.0) / ${GLITTER_SHARE.toFixed(2)} + 1.0; b = b * b * b + 0.08;
+    vec3 tint = mix(vec3(1.0), 1.0 + cos(6.2832 * (h.z + vec3(0.0, 0.33, 0.67))), 0.28 * h.w);
+    sum += (k == 0 ? 1.0 - t : t) * spot * flash * b * tint * (g.z < 0.5 ? moonL : lampL);
+  }
+  return sum * ${GLITTER.toFixed(1)};
+}
+// The part of the baked light that comes from lamps, which are warm, not from the whole blue sky.
+// Raised, as crystals lit by many small lamps close by flash in more directions than by one moon.
+vec3 lampPart(vec3 e) { return e * smoothstep(0.55, 1.5, e.r / max(e.b, 1e-4)) * 1.7; }`;
 const GI_PROBE_LIGHT = /* glsl */ `
   {
     vec3 nW = inverseTransformDirection(normal, viewMatrix);
@@ -87,6 +130,7 @@ const GI_FOLIAGE_LIGHT = /* glsl */ `
     float thin = vFol.y < 0.5 ? 1.0 : (vFol.y > 1.5 ? 0.55 : 0.1);
     float through = thin * (0.16 + 1.5 * pow(cm, 5.0));
     reflectedLight.directDiffuse += mv * uMoonE * (wr * wr + through) * BRDF_Lambert(material.diffuseColor);
+    gMoonL = mv * uMoonE; gLampL = lampPart(E);
   }`;
 function giVertex(sh) {
   sh.vertexShader = sh.vertexShader
@@ -161,8 +205,18 @@ varying float vFade;
 varying vec2 vLod;
 uniform float uLodNow;
 uniform sampler2D tNeedle;
+uniform vec3 uSpkShift;
+vec3 gMoonL, gLampL;
 ${NOISE_GLSL}
-${GI_FRAG_DECL}`)
+${GI_FRAG_DECL}
+${GLITTER_GLSL}`)
+    // snow lying on boulders, stumps, roofs and the like glitters as the ground does
+    .replace('#include <opaque_fragment>', `{
+  vec2 x = vGIW.xz + uSpkShift.xz, dx = dFdx(vGIW.xz), dy = dFdy(vGIW.xz);
+  float d = length(cameraPosition - vGIW);
+  if (vFol.y > 1.5 && vFol.x > 0.5 && d < 45.0) outgoingLight += glitter(x, dx, dy, (cameraPosition - vGIW) / d, gMoonL, gLampL) * (1.0 - smoothstep(22.0, 45.0, d));
+}
+#include <opaque_fragment>`)
     .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>' + GI_FOLIAGE_LIGHT)
     .replace('#include <color_fragment>', `#include <color_fragment>
   // Distant trees dissolve into the fog, and a tree changing level dissolves from one level's
@@ -240,7 +294,7 @@ ${GI_FRAG_DECL}`)
     diffuseColor.rgb *= mix(1.45, 0.45 + 1.7 * tPl, tS);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.46, 0.52), 0.16 * tPl * (0.4 + 0.6 * tnNoise(vTP * 4.0)));   // rime on the plates
     float tBlown = dot(tNw.xz, vec2(${WIND.map((x) => (-x).toFixed(2)).join(', ')}));
-    diffuseColor.rgb = mix(diffuseColor.rgb, ${v3(COLORS.snow)}, 0.85 * smoothstep(0.72, 0.84, tBlown * 0.6 + tM * 0.34 + 0.14 * tnNoise(vTP * 2.0) + 0.24 * (mix(tnNoise(vTP * vec3(34.0, 22.0, 34.0)), 0.5, 1.0 - tS))));
+    diffuseColor.rgb = mix(diffuseColor.rgb, ${v3(COLORS.snow)}, 0.85 * smoothstep(0.72, 0.84, tBlown * 0.6 + tM * 0.34 + 0.14 * tnNoise(vTP * 2.0) + 0.24 * (mix(tnNoise(vTP * vec3(34.0, 22.0, 34.0)), 0.5, 1.0 - tS)) + 0.42 * vFol.x));   // x: how near the snow, at the foot of a tree
     tH = tM * 0.03 * tS;
   } else if (vFol.y > 1.35 && vFol.y < 1.45) {
     // the ice on a brook: dark and clear, crazed with white, under blown snow
@@ -269,9 +323,10 @@ ${GI_FRAG_DECL}`)
 }
 
 // onBeforeCompile hooks for the section materials (called with the material as `this`)
+function glitterUniforms(sh, U) { for (const k of ['tRand', 'uPxScale', 'uSpkShift']) sh.uniforms[k] = U[k]; }
 function windUniforms(sh, U) { sh.uniforms.uWind = U.uWind; sh.uniforms.uWindT = U.uWindT; }
-function treeOBC(sh) { Object.assign(sh.uniforms, this.userData.gi.uniforms); sh.uniforms.tNeedle = this.userData.tex ?? this.userData.U.tNeedle; sh.uniforms.uLodNow = this.userData.U.uLodNow; windUniforms(sh, this.userData.U); treeShader(sh, false); }
-function treeLitOBC(sh) { Object.assign(sh.uniforms, this.userData.gi.uniforms); sh.uniforms.tNeedle = this.userData.U.tNeedle; sh.uniforms.uLodNow = this.userData.U.uLodNow; windUniforms(sh, this.userData.U); treeShader(sh, true); }
+function treeOBC(sh) { Object.assign(sh.uniforms, this.userData.gi.uniforms); glitterUniforms(sh, this.userData.U); sh.uniforms.tNeedle = this.userData.tex ?? this.userData.U.tNeedle; sh.uniforms.uLodNow = this.userData.U.uLodNow; windUniforms(sh, this.userData.U); treeShader(sh, false); }
+function treeLitOBC(sh) { Object.assign(sh.uniforms, this.userData.gi.uniforms); glitterUniforms(sh, this.userData.U); sh.uniforms.tNeedle = this.userData.U.tNeedle; sh.uniforms.uLodNow = this.userData.U.uLodNow; windUniforms(sh, this.userData.U); treeShader(sh, true); }
 function ornOBC(sh) {
   Object.assign(sh.uniforms, this.userData.gi.uniforms);
   windUniforms(sh, this.userData.U);
@@ -317,13 +372,11 @@ function ornOBC(sh) {
   Each kind of detail fades out as it shrinks toward a pixel, so the snow stays calm far away.
   Lying snow is matt. Light enters it, scatters and leaves some way off, so shading is wrapped
   a little past the terminator, and the only shine is a slight brightening toward the moon and
-  the glints of single crystals.
+  the glitter of single crystals (see glitter).
 */
 function groundOBC(sh) {
     Object.assign(sh.uniforms, this.userData.gi.uniforms);
-    sh.uniforms.uSpkShift = this.userData.U.uSpkShift;
-    sh.uniforms.uSpkLight = this.userData.U.uSpkLight;
-    sh.uniforms.tRand = this.userData.U.tRand;
+    glitterUniforms(sh, this.userData.U);
     sh.uniforms.tLattice = this.userData.U.tLattice;
     giVertex(sh);
     sh.vertexShader = sh.vertexShader
@@ -334,15 +387,15 @@ function groundOBC(sh) {
 varying vec3 vSpkW;
 varying vec2 vTrail;
 varying float vTrailS, vEdge, vExpo;
-uniform vec3 uSpkShift, uSpkLight;
-uniform sampler2D tRand, tLattice;
-vec3 spkHash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.xxy + p.yxx) * p.zyx); }
+uniform vec3 uSpkShift;
+uniform sampler2D tLattice;
+vec3 gMoonL, gLampL;
 ${NOISE_GLSL}
 ${GI_FRAG_DECL}
+${GLITTER_GLSL}
 // Random numbers come from two 256 x 256 textures, which cost far less than hashing: tRand has
 // four in each texel, and tLattice has the four at the corners of a cell of value noise. So
 // these patterns repeat every 256 cells, and a cell must divide the repeats above into 256s.
-vec4 rand4(vec2 i, float seed) { return texelFetch(tRand, ivec2(mod(i + seed * vec2(37.0, 101.0), 256.0)), 0); }
 float cellNoise(vec2 i, vec2 f, float seed) {
   vec4 v = texelFetch(tLattice, ivec2(mod(i + seed * vec2(37.0, 101.0), 256.0)), 0);
   f = f * f * (3.0 - 2.0 * f);
@@ -617,6 +670,7 @@ float windHeight(vec2 x, float fw, float trail, float bend) {
     float nl = max((dot(nW, uMoonDirW) + 0.22) / 1.22, 0.0);
     vec3 Vw = normalize(cameraPosition - vSpkW);
     float fwd = max(-dot(normalize(Vw.xz + 1e-4), normalize(uMoonDirW.xz)), 0.0) * (1.0 - max(Vw.y, 0.0));
+    gMoonL = lm.a * uMoonE * (0.6 + 0.8 * fwd * fwd); gLampL = lampPart(lm.rgb);
     reflectedLight.directDiffuse += lm.a * uMoonE * nl * (0.88 + 0.30 * fwd * fwd) * (1.0 - 0.35 * gCav) * BRDF_Lambert(material.diffuseColor);
   }`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
@@ -630,19 +684,11 @@ float windHeight(vec2 x, float fw, float trail, float bend) {
     normal = normalize(abs(det) * normal - sign(det) * (dH.x * r1 + dH.y * r2));
   }`)
       .replace('#include <opaque_fragment>', `{
-  vec3 q = (vSpkW + uSpkShift) * 22.0;
-  vec3 cell = mod(floor(q), 5632.0);
-  vec3 h = spkHash(cell);
-  if (h.x > 0.962) {
-    vec3 f = fract(q) - 0.5 - (h.yzx - 0.5) * 0.5;
-    float dotMask = 1.0 - smoothstep(0.07, 0.18, length(f));
-    vec3 V = normalize(cameraPosition - vSpkW);
-    vec3 facet = normalize(vec3(h.y - 0.5, 0.55, h.z - 0.5));
-    float g = pow(max(dot(facet, normalize(V + uSpkLight)), 0.0), 70.0);
-    float fade = 1.0 - smoothstep(5.0, 15.0, length(cameraPosition - vSpkW));
-    float lit = dot(reflectedLight.directDiffuse, vec3(0.3, 0.6, 0.1));
-    outgoingLight += vec3(0.85, 0.92, 1.0) * g * dotMask * fade * lit * 30.0;
-  }
+  // glitter: in drifts, brighter in some than in others, and less where the snow is trodden down
+  vec2 dx = dFdx(vSpkW.xz), dy = dFdy(vSpkW.xz);
+  float d = length(cameraPosition - vSpkW);
+  if (d < 45.0) outgoingLight += glitter(gX, dx, dy, (cameraPosition - vSpkW) / d, gMoonL, gLampL)
+    * (0.25 + 1.2 * smoothstep(0.35, 0.75, tNoise(gX * 2.0, 92.0) * 0.6 + pNoise(gX / 2.56, vec2(100.0), 93.0) * 0.4)) * (1.0 - 0.45 * gTrail - 0.4 * min(gPrint, 1.0)) * (1.0 - smoothstep(22.0, 45.0, d));
 }
 #include <opaque_fragment>`);
 }
@@ -663,8 +709,7 @@ export function makeKit() {
     uPxScale: { value: 800 },       // drawing-buffer pixels per radian at the centre of view
     uMinPx: { value: 1.6 },         // smallest drawn size of a bulb, in pixels
     uFogDensity: { value: FOG_DENSITY },
-    uSpkShift: { value: new THREE.Vector3() },   // scene origin, mod 256 m, so glints survive a rebase
-    uSpkLight: { value: MOON_DIR.clone() },
+    uSpkShift: { value: new THREE.Vector3() },   // scene origin, mod 256 m, so patterns survive a rebase
     tNeedle: { value: makeNeedleTexture() },
     ...randomTextures(),
     uWind: { value: new THREE.Vector4() }, uWindT: { value: 0 },   // set by Wind.update (wind.js)

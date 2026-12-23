@@ -124,7 +124,7 @@ export class Decor {
   pole(s, lat, H) {
     const w = this.sec.track.worldAt(s, lat);
     this.put(this.sec.kit.things.pole, 'flora', new THREE.Matrix4().makeScale(1, H, 1).setPosition(w.x - this.sec.ox, w.y, w.z - this.sec.oz));
-    this.sec.piles.push({ kind: 'post', s, lat, size: 1 });
+    this.sec.piles.push({ kind: 'post', s, lat, size: 1, r: 0.055 });
   }
   // a candle in a lantern of ice, set down in the snow
   iceLantern(s, lat) {
@@ -215,7 +215,7 @@ export class Decor {
     turn.scale.setScalar(L.scale);
     hang.add(turn);
     sec.group.add(post, hang);
-    sec.piles.push({ kind: 'post', s, lat, size: 1 });
+    sec.piles.push({ kind: 'post', s, lat, size: 1, r: 0.055 });
     this.glow(f, 1.1, 0.03);
     this.swing(hang);
   }
