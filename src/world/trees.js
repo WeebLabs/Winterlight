@@ -41,20 +41,20 @@ const JN = 24;   // rim jitter samples around each whorl
   - merge: one clump of snow per bough, covering the same stretch as the separate clumps;
   - pAlong, pAcross: vertices along and around a clump of snow;
   - fAlong, fAcross: the same for the fingers of snow on the sprigs;
-  - wide: how much wider the clumps are where there are no fingers;
+  - wide: how much wider the clumps are where there are few fingers or none;
   - endW: how wide a clump stays at its ends, so that clumps drawn with fewer vertices cover
     about the same area (two-thirds of their bounding box at every level);
   - core: sides of the dark core cone.
 */
 const LODS = [
-  { sprigs: 2, limb: true, merge: false, pAlong: 8, pAcross: 7, fAlong: 4, fAcross: 4, wide: 1, endW: 0, core: 14 },
-  { sprigs: 1, limb: false, merge: false, pAlong: 4, pAcross: 4, fAlong: 2, fAcross: 3, wide: 1, endW: 0.1, core: 10 },
-  { sprigs: 0, along: 4, across: 3, merge: false, pAlong: 3, pAcross: 3, wide: 1.35, endW: 0.15, core: 8 },
-  { sprigs: 0, along: 2, joint: 0.7, across: 3, merge: false, pAlong: 2, pAcross: 3, wide: 1.35, endW: 0.34, core: 6 },
-  { sprigs: 0, along: 2, joint: 0.7, across: 2, merge: true, pAlong: 2, pAcross: 3, wide: 1.35, endW: 0.34, core: 6 },
+  { sprigs: 2, limb: true, merge: false, pAlong: 8, pAcross: 7, fAlong: 5, fAcross: 5, wide: 1, endW: 0, core: 14 },
+  { sprigs: 1, limb: false, merge: false, pAlong: 4, pAcross: 4, fAlong: 3, fAcross: 3, wide: 1.2, endW: 0.1, core: 10 },
+  { sprigs: 0, along: 4, across: 3, merge: false, pAlong: 3, pAcross: 3, wide: 2.5, endW: 0.15, core: 8 },
+  { sprigs: 0, along: 2, joint: 0.7, across: 3, merge: false, pAlong: 2, pAcross: 3, wide: 2.5, endW: 0.34, core: 6 },
+  { sprigs: 0, along: 2, joint: 0.7, across: 2, merge: true, pAlong: 2, pAcross: 3, wide: 2.5, endW: 0.34, core: 6 },
 ];
 export const LOD_XF = 0.6;   // seconds a tree takes to dissolve from one level to the next
-const CLUMPS = 2;   // clumps of snow along each limb
+const CLUMPS = 3;   // clumps of snow along each limb
 // distances (m from the crown centre) over which the fillers draw in, ending where the middle
 // level takes over (LOD_NEAR in sections/base.js)
 export const FILL_FADE = [18, 28];
@@ -191,7 +191,7 @@ export function makeNeedleTexture() {
       for (const b of BOUGH) {
         if (!!b.axis !== pass) continue;
         const a = px(b.u0, b.v0), e = px(b.u1, b.v1), L = Math.hypot(e[0] - a[0], e[1] - a[1]);
-        spray(...a, ...e, L * 0.3, 12, 8, 1.9, 1.1, b.v1 * 0.05, 1);
+        spray(...a, ...e, L * 0.3, 12, 8.5, 1.5, 0.95, b.v1 * 0.05, 1);
         const dx = (e[0] - a[0]) / L, dy = (e[1] - a[1]) / L;
         for (let f = 0.18; f < 0.8; f += 0.2) if (r() < 0.75) pad(a[0] + (e[0] - a[0]) * f, a[1] + (e[1] - a[1]) * f, dx, dy, L * 0.13, 6 + 7 * r());
       }
@@ -203,7 +203,7 @@ export function makeNeedleTexture() {
   for (let k = 0; k < 2; k++) {
     r = rng(7741 + k * 97);
     const y = 640, x0 = sprigUV(k, 0, 0)[0] * TEX.w, x1 = sprigUV(k, 0.985, 0)[0] * TEX.w;
-    area(k * 512, 512, 512, 256, () => spray(x0, y, x1, y + (k ? 6 : -5), 128, 19, 14, 1.9, 1.15, k ? -0.03 : 0.035, 0.85));
+    area(k * 512, 512, 512, 256, () => spray(x0, y, x1, y + (k ? 6 : -5), 128, 17, 14.5, 1.2, 0.85, k ? -0.03 : 0.035, 0.8));
   }
   // Two shoots of pine: a forked twig with a tuft of long needles at every end
   for (let k = 0; k < 2; k++) {
@@ -422,7 +422,7 @@ export class FirVariant {
             br.clumps.push({
               a0: Math.max(0.02, mid - half), a1: mid + half,
               hgt: depth * (0.65 + 0.6 * r()) * (c === CLUMPS - 1 ? 0.75 : 1),
-              wid: w * (0.42 + 0.2 * r()),
+              wid: w * (0.24 + 0.14 * r()),
               ph: r() * TAU,
             });
           }
@@ -564,10 +564,10 @@ export class FirVariant {
       cards.grid(start, S + 1, 2);
       // the finger of snow along it
       if (q.snow > 0 && L.fAlong) {
-        const h = Math.min(q.snow * 1.2, len * 0.19), w = len * 0.17;
+        const h = Math.min(q.snow * 1.3, len * 0.2), w = len * 0.22;
         across.crossVectors(dir, UP).normalize();
-        lump(L.fAlong, L.fAcross, w, h, len * 0.39, q.roll * 7, L.endW, (f, out) => {
-          const g = -0.04 + 0.82 * f;
+        lump(L.fAlong, L.fAcross, w, h, len * 0.47, q.roll * 7, L.endW, (f, out) => {
+          const g = -0.05 + 0.96 * f;
           out.copy(A).addScaledVector(dir, len * g);
           out.y += 4 * Math.max(0, g) * (1 - g) * len * 0.09 + h * 0.3;
           return 1.15 - 0.5 * f;

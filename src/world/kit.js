@@ -227,8 +227,9 @@ function giVertex(sh) {
   - needle cards are cut out by the needle texture, with alpha to coverage so their edges stay
     fine under multisampling; their coverage is raised as the texture shrinks into its smaller
     mipmaps, so distant trees do not thin out;
-  - lumps of snow have a slightly uneven rim, and a bump from the same noise so they catch the
-    moonlight; their insides, seen from below, are left out;
+  - lumps of snow on the boughs are shaped into pads by folded noise, which gives them their
+    outline, their creases and a bump that catches the moonlight; snow on anything else has a
+    slightly uneven rim. Their insides, seen from below, are left out;
   - plain parts (bark, the dark core) keep their vertex colour;
   - filler sprays (only in the full detail) are drawn in toward the trunk with distance, so
     they are hidden by the time the tree switches to the middle level, which has none;
@@ -291,6 +292,20 @@ uniform sampler2D tNeedle;
 uniform vec3 uSpkShift;
 vec3 gMoonL, gLampL;
 ${NOISE_GLSL}
+// Bark split into plates: x is how far a point is from the furrow round its plate, y a number of
+// the plate's own.
+vec2 barkPlates(vec3 p) {
+  vec3 i = floor(p - 0.5);
+  float a = 9.0, b = 9.0, id = 0.0;
+  for (int k = 0; k < 8; k++) {
+    vec3 c = i + vec3(k & 1, (k >> 1) & 1, k >> 2);
+    float h = tnHash(c);
+    vec3 d = c + 0.5 + 0.7 * (vec3(h, fract(h * 57.3), fract(h * 113.7)) - 0.5) - p;
+    float l = dot(d, d);
+    if (l < a) { b = a; a = l; id = fract(h * 31.7); } else b = min(b, l);
+  }
+  return vec2(sqrt(b) - sqrt(a), id);
+}
 ${GI_FRAG_DECL}
 ${GLITTER_GLSL}`)
     // snow lying on boulders, stumps, roofs and the like glitters as the ground does
@@ -356,23 +371,36 @@ ${GLITTER_GLSL}`)
   } else if (vFol.y > 1.5) {
     // snow
     float crest = clamp(vFol.y - 2.0, 0.0, 1.0);
-    float tC = tnNoise(vTP * 3.2) * 0.65 + tnNoise(vTP * 7.5) * 0.35;
-    float tFine = mix(tnNoise(vTP * 26.0), 0.5, smoothstep(0.012, 0.04, tFw));
     if (vFol.x < 0.5) {
-      // On a bough, the outline is worked out here rather than from the few corners of the lump:
-      // rounded lobes, and a crumbling rim where the needles come through.
-      vec2 q = abs(vTUv);
-      float r = pow(q.x * q.x * q.x + q.y * q.y * q.y, 0.3333), n = (tnNoise(vTP * 5.5) - 0.42) * 0.6 + (tnNoise(vTP * 13.0) - 0.45) * 0.4;
-      crest = clamp((1.0 - r) * 1.25 + n * smoothstep(0.1, 0.8, r) + (tFine - 0.5) * 0.45 * smoothstep(0.35, 0.9, r), 0.0, 1.0);
-      tC = 0.5 + 0.55 * (tC - 0.5) + 0.25 * (tnNoise(vTP * 2.1) - 0.5);
+      // On a bough, the outline is worked out here rather than from the few corners of the lump. Snow
+      // settles there in rounded pads, one against the next, with creases between them, and needles
+      // come through where it is thin. Folded noise has just that shape.
+      float tS = 1.0 - smoothstep(0.02, 0.09, tFw);
+      float b1 = abs(2.0 * tnNoise(vTP * 3.6) - 1.0), b2 = abs(2.0 * tnNoise(vTP * 9.0 + 7.0) - 1.0);
+      float tF = mix(tnNoise(vTP * 30.0), 0.5, 1.0 - tS), r = length(vTUv);
+      float puff = b1 * 0.62 + b2 * 0.38;
+      crest = (1.0 - r * r) * 0.95 + ((puff - 0.25) * 1.5 + (tF - 0.5) * 0.42) * smoothstep(0.05, 0.75, r);
+      // seen edge on, a lump ends in the straight sides of its triangles: the same pads wear them away
+      float tEdge = dot(normalize(vNormal), normalize(vViewPosition));
+      crest = min(crest, (tEdge - 0.02) * 2.2 + (puff - 0.20) * 0.7 + (tF - 0.5) * 0.3 + 0.10);
+      float rimW = max(fwidth(crest), 0.02);
+      diffuseColor.a = clamp((crest - 0.16) / rimW + 0.5, 0.0, 1.0);
+      // light is lost in the creases and toward the thin edge, where the needles show through
+      float open = smoothstep(0.10, 0.50, crest) * (0.6 + 0.4 * smoothstep(0.0, 0.24, puff));
+      diffuseColor.rgb *= mix(vec3(0.52, 0.58, 0.66), vec3(1.0), open);
+      if (tEdge < 0.0) discard;
+      tH = (sqrt(clamp(crest, 0.0, 1.0)) * 0.050 + b1 * 0.055 + b2 * 0.022 + tF * 0.006) * tS;
+    } else {
+      float tC = tnNoise(vTP * 3.2) * 0.65 + tnNoise(vTP * 7.5) * 0.35;
+      float tFine = mix(tnNoise(vTP * 26.0), 0.5, smoothstep(0.012, 0.04, tFw));
+      float tClump = smoothstep(0.30, 0.74, tC + (crest - 0.34) * 1.5 + (tFine - 0.5) * 0.4);
+      diffuseColor.rgb *= 0.72 + 0.28 * tClump;   // a little grey toward the edge, where it thins
+      // its rim is a little uneven, and its inside, seen from below, is left out, or it would show
+      // as a solid slab
+      diffuseColor.a = smoothstep(0.02, 0.20, crest + (tC - 0.5) * 0.35 + (tFine - 0.5) * 0.18);
+      if (!gl_FrontFacing) discard;
+      tH = (tC * 0.045 + tFine * 0.012) * (1.0 - 0.7 * min(vFol.x, 1.0)) * (1.0 - smoothstep(0.02, 0.08, tFw));
     }
-    float tClump = smoothstep(0.30, 0.74, tC + (crest - 0.34) * 1.5 + (tFine - 0.5) * 0.4);
-    diffuseColor.rgb *= vFol.x < 0.5 ? 0.6 + 0.4 * tClump : 0.72 + 0.28 * tClump;   // a little grey toward the edge, where it thins
-    // its rim is a little uneven, and its inside, seen from below, is left out, or it would show
-    // as a solid slab
-    diffuseColor.a = vFol.x < 0.5 ? smoothstep(0.0, 0.34, crest) : smoothstep(0.02, 0.20, crest + (tC - 0.5) * 0.35 + (tFine - 0.5) * 0.18);
-    if (vFol.x > 0.5 ? !gl_FrontFacing : dot(vNormal, vViewPosition) < 0.0) discard;
-    tH = (tC * (vFol.x < 0.5 ? 0.016 : 0.045) + tFine * (vFol.x < 0.5 ? 0.007 : 0.012)) * (1.0 - 0.7 * min(vFol.x, 1.0)) * (1.0 - smoothstep(0.02, 0.08, tFw));
   } else if (vFol.y > 1.09 && vFol.y < 1.15) {
     // stone: mottled, with frost in its hollows
     float tM = tnNoise(vTP * 5.0) * 0.6 + tnNoise(vTP * 17.0) * 0.4, tFine = mix(tnNoise(vTP * 60.0), 0.5, smoothstep(0.006, 0.02, tFw));
@@ -384,12 +412,15 @@ ${GLITTER_GLSL}`)
     // that faces the wind
     float tM = tnNoise(vec3(vTP.x * 15.0, vTP.y * 3.2, vTP.z * 15.0)) * 0.65 + tnNoise(vec3(vTP.x * 38.0, vTP.y * 9.0, vTP.z * 38.0)) * 0.35;
     float tS = 1.0 - smoothstep(0.02, 0.07, tFw);
-    float tPl = smoothstep(0.32, 0.62, tM);
-    diffuseColor.rgb *= mix(1.45, 0.45 + 1.7 * tPl, tS);
+    // each plate has its own shade, and the furrows between them wander
+    vec2 tB = vec2(0.5, 0.5);
+    if (tS > 0.0) tB = barkPlates(vTP * vec3(10.0, 3.0, 10.0) + (tnNoise(vTP * vec3(9.0, 5.0, 9.0)) - 0.5) * vec3(0.9, 1.6, 0.9));
+    float tPl = smoothstep(0.02, 0.34, tB.x + (tM - 0.5) * 0.22);
+    diffuseColor.rgb *= mix(1.42, (0.34 + 1.15 * tPl) * (0.74 + 0.36 * tB.y) * (0.7 + 0.7 * tM), tS);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.46, 0.52), 0.16 * tPl * (0.4 + 0.6 * tnNoise(vTP * 4.0)));   // rime on the plates
     float tBlown = dot(tNw.xz, vec2(${WIND.map((x) => (-x).toFixed(2)).join(', ')}));
     diffuseColor.rgb = mix(diffuseColor.rgb, ${v3(COLORS.snow)}, 0.85 * smoothstep(0.72, 0.84, tBlown * 0.6 + tM * 0.34 + 0.14 * tnNoise(vTP * 2.0) + 0.24 * (mix(tnNoise(vTP * vec3(34.0, 22.0, 34.0)), 0.5, 1.0 - tS)) + 0.42 * vFol.x));   // x: how near the snow, at the foot of a tree
-    tH = tM * 0.03 * tS;
+    tH = (tPl * 0.022 + tM * 0.012) * tS;
   } else if (vFol.y > 1.35 && vFol.y < 1.45) {
     // the ice on a brook: dark and clear, crazed with white, under blown snow
     vec2 iP = vTP.xz;

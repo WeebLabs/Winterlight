@@ -93,7 +93,7 @@ Every light has its colour in the bake too, so coloured bulbs tint the snow and 
 
 ## Trees
 
-Each spruce (`src/world/trees.js`) is a stack of loose whorls of drooping boughs. Up close, a bough is a thin limb carrying up to 18 separate sprigs, with a fringe of others hanging beneath it. Each sprig is its own small card, bowed and turned a little differently from its neighbours and cut out by a needle texture, so needles stay at a believable size and a bough has depth. Snow lies along the limb and out along the sprigs like fingers. The shader works out the outline of each lump pixel by pixel, with rounded lobes and a crumbling rim, so it does not show the lump's few corners. Smaller pads of snow, with needles sticking out through them, are drawn into the texture. A dark core with a ragged rim hides the sky near the trunk.
+Each spruce (`src/world/trees.js`) is a stack of loose whorls of drooping boughs. Up close, a bough is a thin limb carrying up to 18 separate sprigs, with a fringe of others hanging beneath it. Each sprig is its own small card, bowed and turned a little differently from its neighbours and cut out by a needle texture, so needles stay at a believable size and a bough has depth. Snow lies along the limb and out along the sprigs like fingers. The shader works out the outline of each lump pixel by pixel. Folded noise shapes it into rounded pads with shaded creases between them, thinning at the rim until needles show through. The same pads wear away the edges of a lump seen from the side, which would otherwise show its flat triangles. Smaller pads of snow, with needles sticking out through them, are drawn into the texture. A dark core with a ragged rim hides the sky near the trunk.
 
 Farther off, a bough is one card carrying a drawing of the same limb, with the same sprigs in the same places (`BOUGH` is the shared plan), and a second card hangs below it for the fringe. Pines have shoots of their own, with long needles in tufts. Up close these turn every way, and farther off a pine's bough is two or three cards tilted about the limb, so the crown is a set of clouds and not of plates. All the drawings are made once at start-up, in one texture.
 
@@ -112,6 +112,8 @@ Five times a second, each section sorts its trees between the levels by distance
 ### Kinds of tree and how they stand
 
 The same builder makes every conifer, from options listed above `FirVariant`: full spruces, narrow spires, old thin ones that have lost boughs, tall ones with a crown high on a bare trunk, pines, one broken off by a storm, saplings, and the even ones that get decorated.
+
+**Bark** (`barkPlates` in `src/world/kit.js`) is split into long plates, each its own shade, with dark furrows wandering between them.
 
 `scatterTrees` in `src/sections/base.js` plants them. The forest changes from place to place (`standAt`): thickets of spruce, stands of pines with little under them, and mixed woods. Every so often the trees stand back from the trail on one side (`gladeAt`), and one sees across a clearing into the forest behind. Each section also looks for up to two gaps through which a small lit tree can be seen far back in the woods (`src/sections/forest.js`). Trees stand up to 89 m to either side, about as far as the ground goes. Beyond that the sky shader takes over, with three ridges of spruces, one behind the other, and mist between them.
 

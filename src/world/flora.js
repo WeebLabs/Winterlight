@@ -212,8 +212,9 @@ function snowBush(seed) {
   fan(P, r, 17, 1.15, 0.74, 0.8, TWIG, TWIG_V, 1, (a, dir, bend, l) => {
     const flat = Math.hypot(dir.x, dir.z), rot = Math.atan2(dir.z, dir.x);
     for (const f of k++ % 3 ? [0.55 + 0.3 * r()] : [0.45 + 0.1 * r(), 0.75 + 0.15 * r()]) {
-      const c = a.clone().addScaledVector(dir, l * f).addScaledVector(bend, l * f * f * 0.5), s = 0.045 + 0.05 * r(), slope = clamp(-(dir.y + bend.y * f) / Math.max(flat, 0.4), -0.7, 1.2);
-      mound(P, c, s * (1.5 + 0.9 * r()), s, s * (0.5 + 0.25 * r()), rot, seed + k * 7 + Math.round(f * 9), (x, z) => (x * Math.cos(rot) + z * Math.sin(rot)) * slope + (x * x + z * z) * 2.5, 3, 9);
+      const c = a.clone().addScaledVector(dir, l * f).addScaledVector(bend, l * f * f * 0.5), slope0 = -(dir.y + bend.y * f) / Math.max(flat, 0.4), slope = clamp(slope0, -0.45, 0.6);
+      const s = (0.045 + 0.05 * r()) * (1 - 0.45 * clamp(Math.abs(slope0) - 0.5, 0, 1));   // little stays where a twig is steep
+      mound(P, c, s * (1.15 + 0.5 * r()), s, s * (0.7 + 0.35 * r()), rot, seed + k * 7 + Math.round(f * 9), (x, z) => (x * Math.cos(rot) + z * Math.sin(rot)) * slope + (x * x + z * z) * 2.5, 3, 9);
     }
   });
   mound(P, new THREE.Vector3(0, 0.05, 0), 0.34, 0.3, 0.15, r() * TAU, seed, (x, z) => (x * x + z * z) * 0.8, 5, 16);   // and heaped up inside
@@ -270,7 +271,7 @@ function snag(seed) {
 // A stump, one unit across: sawn flat or snapped off, with flaring roots and a cushion of snow.
 function stump(seed, sawn) {
   const P = new Parts(), r = rng(seed), H = sawn ? 0.55 : 0.62, S = 24, v = new THREE.Vector3(), n = new THREE.Vector3(), c = new THREE.Color(), start = P.count;
-  const lobes = 4 + Math.floor(r() * 3), ph = r() * TAU, jag = Array.from({ length: S }, (_, k) => (sawn ? 0.02 * r() : 0.05 * r() + 0.16 * Math.max(0, Math.sin(ph + r() * 0.5 + k * TAU / 24)) ** 2));
+  const lobes = 4 + Math.floor(r() * 3), ph = r() * TAU, jag = Array.from({ length: S }, (_, k) => (sawn ? 0.02 * r() : 0.04 * r() + 0.11 * Math.max(0, Math.sin(ph + r() * 0.5 + k * TAU / 24)) ** 2));
   const rad = (a, y) => 0.36 * (1 + 0.06 * Math.sin(a * 7 + ph)) + (0.13 + 0.17 * Math.max(0, Math.sin(a * lobes + ph)) ** 2) * Math.exp(-Math.max(0, y) * 7);
   for (let i = 0; i <= 5; i++) for (let k = 0; k <= S; k++) {
     const a = (k % S) / S * TAU, y = -0.18 + (H + 0.18) * (i / 5) ** 1.4 + (i === 5 ? jag[k % S] : 0), q = rad(a, y);
@@ -286,7 +287,8 @@ function stump(seed, sawn) {
     P.vert(v.set(Math.cos(a) * q, H + jag[k % S], Math.sin(a) * q), n.set(-Math.cos(a) * 0.4, 1, -Math.sin(a) * 0.4).normalize(), c.copy(HEART).multiplyScalar(0.8), 0, 0, 0, 1);
     if (k) P.i.push(mid, mid + k + 1, mid + k);
   }
-  mound(P, new THREE.Vector3(0.02, H + (sawn ? 0.01 : 0.05), 0), 0.45, 0.43, sawn ? 0.34 : 0.30, 0, seed, (x, z) => (x * x + z * z) * 0.7, 6, 18);
+  // wide enough to cover the wood all round, and bending down over its edge
+  mound(P, new THREE.Vector3(0.01, H + (sawn ? 0.02 : 0.09), 0), 0.49, 0.48, sawn ? 0.24 : 0.26, 0, seed, (x, z) => 5 * Math.max(0, Math.hypot(x, z) - 0.33) ** 2, 8, 24);
   return finish(P);
 }
 
