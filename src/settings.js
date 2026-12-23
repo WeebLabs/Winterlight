@@ -23,11 +23,17 @@ const PICTURE = [
 ];
 const WALK = [
   ['speed', 'Walking pace', 0, 2, 1, pct],
-  ['snow', 'Falling snow', 0, 2, 1, pct],
   ['wind', 'Wind', 0, 1.25, 1, pct],
   ['mist', 'Mist', 0, 2, 1, pct],
 ];
-const RANGES = [...PICTURE, ...WALK];
+const SNOW = [
+  ['snow', 'Amount', 0, 2, 1, pct],
+  ['flakeBright', 'Flake brightness', 0, 3, 1, pct],
+  ['flakeGlow', 'Glow near lights', 0, 2, 1, pct],
+  ['flakeSize', 'Flake size', 0.5, 2, 1, pct],
+];
+const RANGES = [...PICTURE, ...SNOW, ...WALK];
+const OUTSIDE = [...SNOW, ...WALK].map(([name]) => name);   // handled by main.js
 const SHARPNESS = [['auto', 'Automatic'], ['1', 'Full'], ['0.75', 'Three quarters'], ['0.5', 'Half']];
 
 const el = (tag, props = {}, ...kids) => {
@@ -50,7 +56,7 @@ export class Settings {
     this.nextShot = 0;
     this.build();
     this.apply(this.now);
-    for (const [name] of WALK) on.change(name, this.v[name]);
+    for (const name of OUTSIDE) on.change(name, this.v[name]);
     on.change('sharp', this.v.sharp);
   }
 
@@ -136,6 +142,7 @@ export class Settings {
     const parts = [
       section('Colour grade', grades),
       section('Picture', ...PICTURE.map(range), el('div', { className: 'line' }, el('label', { htmlFor: 'set-sharp', textContent: 'Resolution' }), sharp)),
+      section('Falling snow', ...SNOW.map(range)),
       section('The walk', ...WALK.map(range)),
     ];
     if (this.sound) {
@@ -163,7 +170,7 @@ export class Settings {
   set(name, value) {
     this.v[name] = value;
     this.moving = true;
-    if (name === 'sharp' || WALK.some((r) => r[0] === name)) this.on.change(name, value);
+    if (name === 'sharp' || OUTSIDE.includes(name)) this.on.change(name, value);
     this.save();
   }
   reset() {

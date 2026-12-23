@@ -1,12 +1,13 @@
 import * as THREE from 'three';
-import { VOL_H, makeGIState } from '../gi.js';
-import { MOON_DIR } from '../config.js';
+import { VOL_H, MOON_E, BULB_I, makeGIState } from '../gi.js';
+import { HUES, MOON_DIR } from '../config.js';
 import { WIND } from './wind.js';
 import { makeFlakeTexture, CELLS, CLUMPS } from './flakes.js';
 
 /*
-  Falling snow, of two kinds. Both read the baked light where each flake is (the probe grids in
-  gi.js), so flakes turn gold as they drift past a lit tree and silver where the moon reaches.
+  Falling snow, of two kinds. Both are lit where each flake is by the baked light (the probe
+  grids in gi.js) and by the lamps close by, so flakes flare gold round a lantern, turn silver
+  where the moon reaches, and are hardly seen in the dark.
 
   Snowfall: three boxes of snow around the camera, the smaller the denser. The flakes stay where
   they are in the world and the walk carries the camera through them. Only those within a few
@@ -19,6 +20,10 @@ import { makeFlakeTexture, CELLS, CLUMPS } from './flakes.js';
   path by the distance it covers while a shutter is open, and the ones right by the lens are out
   of focus.
 
+  In the dark, falling snow is seen where there is light behind or beside it, so a few more boxes
+  stand still round the nearest lanterns and lit trees, thick with snow that fades out toward
+  their edges (HALOS).
+
   Flakes wrap around the box using the camera's true world position (mod the box size), so they
   never jump when the scene origin is rebased. All their motion is made of whole numbers of
   turns of a few slow phases, which keeps it exact however long the wallpaper runs.
@@ -27,27 +32,91 @@ import { makeFlakeTexture, CELLS, CLUMPS } from './flakes.js';
   is clicked.
 */
 
-const GI_KEYS = ['tGITop', 'tGIV0', 'uGIBox', 'uGIOrigin', 'uGIVolDim', 'uGIVolTiles', 'uGIDefY'];
+const GI_KEYS = ['tGITop', 'tGIV0', 'tGIV1', 'uGIBox', 'uGIOrigin', 'uGIVolDim', 'uGIVolTiles', 'uGIDefY'];
 const giUniforms = () => {
   const u = makeGIState().uniforms;
   return Object.fromEntries(GI_KEYS.map((k) => [k, { value: u[k].value }]));
 };
+/*
+  The light a flake sends to the eye, on the same scale as the light of lying snow. Snow in the
+  air passes most light on in roughly the direction it was going, so a flake between the eye and
+  a lamp flares, and one with the lamp behind the viewer is dull (forward). Three parts:
+  - the probes: light from all round, and which way most of it comes from;
+  - the moon, where the trees let it through;
+  - the few lamps nearest the walker, close to which the probes, a metre apart, are too coarse.
+    Only what the probes miss is added: it falls to nothing NEAR metres from the lamp.
+*/
+const LAMPS = 16, NEAR = 2.6;
 const FLAKE_LIGHT = /* glsl */ `
-  uniform sampler2D tGITop, tGIV0;
+  uniform sampler2D tGITop, tGIV0, tGIV1;
   uniform vec4 uGIBox;
-  uniform vec3 uGIOrigin, uGIVolDim, uMoonL;
+  uniform vec3 uGIOrigin, uGIVolDim, uMoonE, uMoonDir;
   uniform vec2 uGIVolTiles;
-  uniform float uGIDefY;
+  uniform float uGIDefY, uGlow;
+  uniform vec4 uLamp[${LAMPS}];      // where, and how strong
+  uniform vec3 uLampC[${LAMPS}];
+  // how much more than the average is sent on, at a cosine c from straight ahead; averages 1
+  float forward(float c) { return 0.75 / pow(1.25 - c, 1.5); }
+  float leaning(float c, float k) { return max(1.0 + (forward(c) - 1.0) * k, 0.1); }
   vec3 flakeLight(vec3 wp) {
+    vec3 d = normalize(wp - cameraPosition);
     vec2 uv = clamp((wp.xz - uGIOrigin.xz - uGIBox.xy) / uGIBox.zw, 0.5 / uGIVolDim.xy, 1.0 - 0.5 / uGIVolDim.xy);
     vec4 tp = textureLod(tGITop, uv, 0.0);
-    float h = wp.y - (tp.w > 0.5 ? tp.x : uGIDefY);
-    float l = clamp(floor(h / ${VOL_H.toFixed(1)} * uGIVolDim.z), 0.0, uGIVolDim.z - 1.0);
-    vec4 v0 = textureLod(tGIV0, (vec2(mod(l, uGIVolTiles.x), floor(l / uGIVolTiles.x)) + uv) / uGIVolTiles, 0.0);
-    return v0.rgb * 3.0 + v0.a * uMoonL;
+    float l = clamp((wp.y - (tp.w > 0.5 ? tp.x : uGIDefY)) / ${VOL_H.toFixed(1)} * uGIVolDim.z - 0.5, 0.0, uGIVolDim.z - 1.0);
+    float l0 = floor(l), l1 = min(l0 + 1.0, uGIVolDim.z - 1.0);
+    vec2 a = (vec2(mod(l0, uGIVolTiles.x), floor(l0 / uGIVolTiles.x)) + uv) / uGIVolTiles, b = (vec2(mod(l1, uGIVolTiles.x), floor(l1 / uGIVolTiles.x)) + uv) / uGIVolTiles;
+    vec4 v0 = mix(textureLod(tGIV0, a, 0.0), textureLod(tGIV0, b, 0.0), l - l0);
+    vec3 v1 = mix(textureLod(tGIV1, a, 0.0).xyz, textureLod(tGIV1, b, 0.0).xyz, l - l0);
+    // the mean direction of the light: its length is 0 for light from all round, 1 for a single lamp
+    vec3 m = v1 / (3.0 * max(dot(v0.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-5));
+    float one = min(length(m), 1.0);
+    vec3 L = v0.rgb * leaning(dot(d, m) / max(one, 1e-4), one * uGlow);
+    L += v0.a * uMoonE / 12.566 * leaning(dot(d, uMoonDir), 0.5 * uGlow);
+    for (int i = 0; i < ${LAMPS}; i++) {
+      vec3 to = uLamp[i].xyz - wp;
+      float d2 = dot(to, to), near = uLamp[i].w * max(1.0 / (d2 + 0.02) - ${(1 / (NEAR * NEAR)).toFixed(4)}, 0.0);
+      if (near > 0.0) L += uLampC[i] * near * leaning(dot(d, to) / sqrt(d2 + 1e-4), min(uGlow, 1.0)) * uGlow;
+    }
+    return L;
   }`;
-const MOON_L = { value: new THREE.Vector3(0.12, 0.15, 0.22) };
-// a flake covers a little of what is behind it, and adds its own light
+// what all falling snow shares
+const LIGHT = {
+  uMoonE: { value: MOON_E }, uMoonDir: { value: MOON_DIR }, uGlow: { value: 1 },
+  uLamp: { value: Array.from({ length: LAMPS }, () => new THREE.Vector4()) },
+  uLampC: { value: Array.from({ length: LAMPS }, () => new THREE.Vector3()) },
+};
+// Finds the lamps that matter most to someone at p. One that is about to drop off the list, or
+// has just come onto it, counts for nothing, so none is ever switched on or off.
+const best = [];
+function findLamps(track, p) {
+  best.length = 0;
+  for (const sec of track.live) {
+    const e = sec.emit, o = sec.group.position;
+    if (!e || !sec.gi.baked || sec.s0 > track.camS + 30 || sec.s1 < track.camS - 10) continue;
+    for (let i = 0; i < e.n; i++) {
+      const x = e.pos[i * 3] + o.x, y = e.pos[i * 3 + 1] + o.y, z = e.pos[i * 3 + 2] + o.z;
+      const d2 = (x - p.x) ** 2 + (y - p.y) ** 2 + (z - p.z) ** 2;
+      if (d2 > 625) continue;
+      // the strong ones first: a lantern some way off lights more snow than a bulb at arm's length
+      const score = (e.power[i] ** 1.5 / (d2 + 12)) * (1 - d2 / 625);
+      if (best.length > LAMPS && score <= best[LAMPS].score) continue;
+      let k = Math.min(best.length, LAMPS);
+      while (k > 0 && best[k - 1].score < score) { best[k] = best[k - 1]; k--; }
+      best[k] = { score, x, y, z, power: e.power[i], hue: e.hue[i] };
+    }
+  }
+  // The glass of a lamp hides its flame, and the eye expects a swirl of lit snow round it, so near
+  // a lamp there is more light than the bake's own figure for it.
+  const last = best.length > LAMPS ? best[LAMPS].score : 0;
+  for (let i = 0; i < LAMPS; i++) {
+    const b = best[i], at = LIGHT.uLamp.value[i], c = LIGHT.uLampC.value[i];
+    if (!b) { at.set(0, -1e4, 0, 0); continue; }
+    at.set(b.x, b.y, b.z, b.power * (1 - last / b.score));
+    const h = HUES[b.hue];
+    c.set(h.r, h.g, h.b).multiplyScalar(5 * BULB_I / (4 * Math.PI));
+  }
+}
+// a flake hides what is behind it, and shows its own light
 const FLAKE_MAT = {
   transparent: true, depthWrite: false, blending: THREE.CustomBlending,
   blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
@@ -58,9 +127,17 @@ const mod = (x, n) => ((x % n) + n) % n;
 
 const FALL_T = 180, TURN_T = 240;   // seconds in one turn of the fall and sway phases
 const SHUTTER = 1 / 45;
+const GAIN = 3;                     // how much brighter flakes are than lying snow in the same light
+
+// Boxes of snow round lamps, by the kind of lamp (Decor's halos): how many boxes, flakes and size.
+const HALOS = [{ count: 4, n: 800, size: [5, 5, 5] }, { count: 3, n: 1700, size: [10, 9.5, 10] }];
+const HALO_FAR = 34;
 
 class FlakeBox {
-  constructor(shared, n, size, scale) {
+  // halo: it stands round a lamp instead of moving along with the camera
+  constructor(shared, n, size, scale, halo = false) {
+    this.halo = halo;
+    this.lamp = null;
     this.box = new THREE.Vector3(...size);
     this.n = n;
     const seed = new Float32Array(n * 3), a = new Float32Array(n * 4), b = new Float32Array(n * 2);
@@ -87,14 +164,16 @@ class FlakeBox {
       uBox: { value: this.box },
       uCamMod: { value: new THREE.Vector3() },
       uDrift: { value: new THREE.Vector2() },
+      uAt: halo ? { value: new THREE.Vector3() } : shared.uCam,
+      uPart: { value: halo ? 0 : 1 }, uRound: { value: halo ? 1 : 0 },
     };
     const mat = new THREE.ShaderMaterial({
       uniforms: this.uniforms,
       side: THREE.DoubleSide,
       vertexShader: /* glsl */ `
         #define TAU 6.2831853
-        uniform float uFall, uTurn, uGain, uPxScale, uFogDensity;
-        uniform vec3 uBox, uCam, uCamMod, uCamV, uMoonDir;
+        uniform float uFall, uTurn, uGain, uSize, uPart, uRound, uPxScale, uFogDensity;
+        uniform vec3 uBox, uAt, uCamMod, uCamV;
         uniform vec2 uDrift, uWindV;
         attribute vec3 aSeed;
         attribute vec4 aKind;   // size, turns of the fall phase, a random number, 1 for a single crystal
@@ -123,16 +202,16 @@ class FlakeBox {
         void main() {
           vec3 p = where(0.0);
           vec3 rel = mod(p - uCamMod + uBox * 0.5, uBox) - uBox * 0.5;
-          vec3 wp = uCam + rel;
+          vec3 wp = uAt + rel;
           vec4 mv = viewMatrix * vec4(wp, 1.0);
           float depth = -mv.z, r = aKind.z;
           vec3 b = abs(rel) / uBox;
-          float edge = 1.0 - smoothstep(0.38, 0.5, max(max(b.x, b.z), b.y));
+          float edge = uPart * mix(1.0 - smoothstep(0.38, 0.5, max(max(b.x, b.z), b.y)), 1.0 - smoothstep(0.16, 0.5, length(b)), uRound);
           float lens = smoothstep(0.35, 0.8, depth);
           if (depth < 0.35 || edge <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
 
           vSoft = 1.0 - smoothstep(0.7, 1.9, depth);
-          float d0 = aKind.x, blurW = d0 * (1.0 + 1.5 * vSoft);
+          float d0 = aKind.x * uSize, blurW = d0 * (1.0 + 1.5 * vSoft);
           float d = max(blurW, 2.0 * depth / uPxScale);          // never under a pixel or two
           float px = d * uPxScale / depth, k = d0 / d;
           vTiny = 1.0 - smoothstep(4.0, 8.0, px);
@@ -154,15 +233,13 @@ class FlakeBox {
           q += dir * dot(q, dir) * str;
           mv.xy += q * d * 0.5;
 
-          // light from every side, and the moon shining through from behind
-          float toMoon = max(dot(normalize(wp - uCam), uMoonDir), 0.0);
-          vec3 L = flakeLight(wp) + uMoonL * 1.2 * pow(toMoon, 12.0);
+          vec3 L = flakeLight(wp);
           // a facet catches the light for a moment
           float glint = pow(abs(tip), 60.0) * (0.35 + aKind.w) * step(0.5, fract(r * 17.9));
           float fog = exp(-pow(uFogDensity * depth, 2.0));
           float a = k * k * edge * lens * fog / (1.0 + str);
-          vC = L * a * uGain * (1.0 + 1.6 * glint) * mix(1.0, 0.62, smoothstep(5.0, 20.0, depth));
-          vA = a * 0.55;
+          vC = L * a * uGain * (1.0 + 1.6 * glint) * mix(1.0, 0.8, smoothstep(5.0, 20.0, depth));
+          vA = a * 0.8;
           vP = position.xy;
           vUv = (aCell + 0.5 + position.xy * 0.5) / ${CELLS.toFixed(1)};
           gl_Position = projectionMatrix * mv;
@@ -189,12 +266,17 @@ class FlakeBox {
 export class Snowfall {
   constructor(kit) {
     this.shared = {
-      uFall: { value: 0 }, uTurn: { value: 0 }, uGain: { value: 2.5 },
+      uFall: { value: 0 }, uTurn: { value: 0 }, uGain: { value: GAIN }, uSize: { value: 1 },
       uPxScale: kit.U.uPxScale, uFogDensity: kit.U.uFogDensity,
       uCam: { value: new THREE.Vector3() }, uCamV: { value: new THREE.Vector3() }, uWindV: { value: new THREE.Vector2() },
-      uMoonDir: { value: MOON_DIR }, uMoonL: MOON_L, tFlake: flakeTexture(), ...giUniforms(),
+      ...LIGHT, tFlake: flakeTexture(), ...giUniforms(),
     };
     this.boxes = [new FlakeBox(this.shared, 4400, [9, 7, 9], 0.8), new FlakeBox(this.shared, 8800, [20, 12, 20], 1), new FlakeBox(this.shared, 18000, [48, 24, 48], 1.1)];
+    for (const [kind, h] of HALOS.entries()) for (let i = 0; i < h.count; i++) {
+      const b = new FlakeBox(this.shared, h.n * 2, h.size, 1.4, true);
+      b.kind = kind;
+      this.boxes.push(b);
+    }
     this.amount = 1;
     this.object = new THREE.Group();
     this.object.add(...this.boxes.map((b) => b.mesh));
@@ -203,9 +285,15 @@ export class Snowfall {
   }
   // how much snow is falling: 1 is as designed, and 2 is every flake there is
   set amount(v) { for (const b of this.boxes) b.mesh.geometry.instanceCount = Math.round(b.n * Math.min(v, 2) / 2); }
+  // how bright, how large and how much it glows round the lights: 1 is as designed
+  set bright(v) { this.shared.uGain.value = GAIN * v; }
+  set size(v) { this.shared.uSize.value = v; }
+  set glow(v) { LIGHT.uGlow.value = v; }
   // t is the walk's own time, which stops while it is paused; sec is the section the camera is
   // in: its baked light covers all the boxes
-  update(t, camera, shift, sec, wind) {
+  update(t, camera, track, sec, wind) {
+    const shift = track.shift;
+    findLamps(track, camera.position);
     const u = this.shared, p = camera.position, dt = this.t === null ? 0 : Math.min(0.1, Math.max(0, t - this.t));
     this.t = t;
     u.uFall.value = mod(t / FALL_T, 1);
@@ -220,12 +308,42 @@ export class Snowfall {
     }
     this.at.set(x, p.y, z);
     u.uCam.value.copy(p);
+    this.placeHalos(track, p);
     for (const { box: b, uniforms: w } of this.boxes) {
-      w.uCamMod.value.set(mod(x, b.x), mod(p.y, b.y), mod(z, b.z));
+      const at = w.uAt.value;
+      w.uCamMod.value.set(mod(at.x + shift.x, b.x), mod(at.y, b.y), mod(at.z + shift.z, b.z));
       const d = w.uDrift.value;
       d.set(mod(d.x + WIND[0] * this.wind * dt, b.x), mod(d.y + WIND[1] * this.wind * dt, b.z));
     }
     if (sec?.gi.baked) for (const k of GI_KEYS) u[k].value = sec.gi.uniforms[k].value;
+  }
+  // Puts the still boxes round the nearest lamps. A lamp keeps its box for as long as it is among
+  // the nearest, and its snow thins to nothing before it loses it.
+  placeHalos(track, p) {
+    for (const [kind, { count }] of HALOS.entries()) {
+      const near = [], boxes = this.boxes.filter((b) => b.halo && b.kind === kind);
+      for (const sec of track.live) {
+        if (!sec.gi.baked || !sec.group.visible) continue;
+        const o = sec.group.position;
+        for (const h of sec.halos) {
+          if (h.kind !== kind) continue;
+          const d = Math.hypot(h.p.x + o.x - p.x, h.p.z + o.z - p.z);
+          if (d < HALO_FAR) near.push({ h, o, d });
+        }
+      }
+      near.sort((a, b) => a.d - b.d);
+      const limit = Math.min(near[count]?.d ?? HALO_FAR, HALO_FAR);
+      near.length = Math.min(near.length, count);
+      for (const b of boxes) if (!near.some((e) => e.h === b.lamp)) b.lamp = null;
+      for (const { h } of near) if (!boxes.some((b) => b.lamp === h)) boxes.find((b) => !b.lamp).lamp = h;
+      for (const b of boxes) {
+        const e = near.find((v) => v.h === b.lamp);
+        b.mesh.visible = !!e;
+        if (!e) continue;
+        b.uniforms.uAt.value.copy(e.h.p).add(e.o);
+        b.uniforms.uPart.value = Math.min(1, (limit - e.d) / 6);
+      }
+    }
   }
 }
 
@@ -243,7 +361,7 @@ export class Powder {
     this.last = -1e3;
     this.auto = 9;
     this.uniforms = {
-      uTime: { value: 0 }, uPxScale: kit.U.uPxScale, uFogDensity: kit.U.uFogDensity, uMoonL: MOON_L, tFlake: flakeTexture(), ...giUniforms(),
+      uTime: { value: 0 }, uPxScale: kit.U.uPxScale, uFogDensity: kit.U.uFogDensity, ...LIGHT, tFlake: flakeTexture(), ...giUniforms(),
     };
     this.points = new THREE.Points(geo, new THREE.ShaderMaterial({
       uniforms: this.uniforms,
@@ -272,7 +390,7 @@ export class Powder {
           float depth = max(-mv.z, 0.05);
           float px = mix(0.022, 0.12, fine * fine) * (1.0 + life * fine) * uPxScale / depth, sz = max(px, 1.2), k = px / sz;
           float fog = exp(-pow(uFogDensity * depth, 2.0));
-          vC = flakeLight(p) * k * k * fog * mix(1.5, 0.15, fine) * smoothstep(0.0, 0.06, life) * (1.0 - smoothstep(0.45, 1.0, life)) * smoothstep(0.6, 2.0, depth);
+          vC = flakeLight(p) * 3.0 * k * k * fog * mix(1.5, 0.15, fine) * smoothstep(0.0, 0.06, life) * (1.0 - smoothstep(0.45, 1.0, life)) * smoothstep(0.6, 2.0, depth);
           gl_PointSize = sz * 2.4;
           gl_Position = projectionMatrix * mv;
         }`,

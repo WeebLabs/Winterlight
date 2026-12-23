@@ -43,7 +43,7 @@ const PASSES = 3;
 const SLICE_SPP = 2, LM_SLICES = 16, VOL_SLICES = 12, BULB_SLICES = 4;
 const SLICE_FRAGS = 90000;   // pixels per draw at speed 1
 const MAX_EMIT = 256, STRONG = 2.5;   // most light sources in a bake, and the power that earns a bulb its own place
-const BULB_I = 0.34;                      // intensity of one bulb, as seen by the bake
+export const BULB_I = 0.34;                      // intensity of one bulb, as seen by the bake
 export const SKY_L = COLORS.hemiSky.clone().multiplyScalar(0.29);   // sky radiance
 export const MOON_E = COLORS.moon.clone().multiplyScalar(1.35);         // moon irradiance
 

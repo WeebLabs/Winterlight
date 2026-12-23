@@ -45,7 +45,8 @@ Move the mouse and a button appears in the bottom right corner. It opens a panel
 
 - **Colour grade.** Nine of them, each shown on the view as it is now.
 - **Picture.** Brightness, contrast, colour, warmth, glow, film grain and resolution. Left on Automatic, the resolution drops only when frames take too long.
-- **The walk.** Pace, falling snow, wind and mist.
+- **Falling snow.** How much there is, how bright and how large the flakes are, and how much they glow near lights.
+- **The walk.** Pace, wind and mist.
 - **Sound.** On or off, and the volume.
 
 What you choose is remembered between visits. Reset puts everything but the sound back. `?freeze` ignores the remembered settings, so screenshots always come out the same.
@@ -220,7 +221,8 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 - **Grade** (`src/post.js`). Contrast is raised about a fixed middle brightness, by brightness alone so colours keep their hue. Then come the grade's colours and the tone curve, which is AgX: as a light grows brighter it pales toward white as on film, without its hue sliding.
 - **Bloom** (`src/post.js`). A chain of half-size copies, blurred on the way down and up. It replaces Three's `UnrealBloomPass`, whose glows came out square.
 - **Sky** (`src/world/sky.js`). Since it is snowing, there is thin cloud nearly everywhere, and stars show faintly where it opens. The moon is a few days short of full and about twice its true size, with its seas in their places, and the cloud spreads its light into a glow with a faint brown rim. Below are snowy mountains above ridges of dark spruces. A shooting star crosses now and then.
-- **Falling snow** (`src/world/snowfall.js`). The flakes hold their place in the world and the walk goes through them. They are densest within a few metres, where they can be seen to stream past; distant ones are smaller and dimmer. Most flakes are ragged clumps of crystals and a few are single six-armed crystals, drawn once at start-up (`src/world/flakes.js`). They turn over as they fall, with the big clumps dropping fastest, and ride the same wind as the trees. Each is drawn out slightly along its path, and those right by the lens are out of focus. A small dense box of flakes surrounds the camera, inside a large sparse one. Every flake reads the baked light where it is, so it turns gold near a lit tree. Now and then a branch sheds its snow.
+- **Falling snow** (`src/world/snowfall.js`). The flakes hold their place in the world and the walk goes through them. They are densest within a few metres, where they can be seen to stream past; distant ones are smaller and dimmer. Most flakes are ragged clumps of crystals and a few are single six-armed crystals, drawn once at start-up (`src/world/flakes.js`). They turn over as they fall, with the big clumps dropping fastest, and ride the same wind as the trees. Each is drawn out slightly along its path, and those right by the lens are out of focus. A small dense box of flakes surrounds the camera, inside a large sparse one. Now and then a branch sheds its snow.
+- **Light on the falling snow** (`flakeLight`). Snow in the air sends most light on in the direction it was going, so a flake between you and a lamp flares, and one with the lamp behind you is dull. Each flake reads the baked light where it is, and which way it mostly comes from. The 16 lamps that matter most nearby add what the probes, a metre apart, are too coarse to hold. Flakes are three times as bright as lying snow in the same light (`GAIN`), so in the dark they are hardly seen. A few more boxes of snow stand still round the nearest lanterns and lit trees (`HALOS`), as that is where falling snow is seen best.
 
 ## Files
 

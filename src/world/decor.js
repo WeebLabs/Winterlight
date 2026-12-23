@@ -217,6 +217,7 @@ export class Decor {
     sec.group.add(post, hang);
     sec.piles.push({ kind: 'post', s, lat, size: 1, r: 0.055 });
     this.glow(f, 1.1, 0.03);
+    sec.halos.push({ kind: 0, p: f });
     this.swing(hang);
   }
   // A lantern is a real pendulum, pushed by the gusts and the eddies in them. x and z are how far
@@ -301,6 +302,7 @@ export class Decor {
     const top = new THREE.Vector3(0, 1.02, 0).applyMatrix4(m);
     top.y += 0.2;
     this.stars.push({ it: item, p: top, s: 0.3 + H * 0.01 });
+    this.sec.halos.push({ kind: 1, p: new THREE.Vector3(0, 0.5, 0).applyMatrix4(m) });
     this.bulb(top, 3, 0.12, onTree(top, item));
     this.sec.voices.push({ kind: 'glass', p: new THREE.Vector3(0, 0.35, 0).applyMatrix4(m) });
     this.glow(top, 1.4, 0.06);

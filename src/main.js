@@ -164,6 +164,9 @@ const settings = new Settings({
     change(name, v) {
       if (name === 'speed') opts.pace = v;
       else if (name === 'snow') snow.amount = v;
+      else if (name === 'flakeBright') snow.bright = v;
+      else if (name === 'flakeGlow') snow.glow = v;
+      else if (name === 'flakeSize') snow.size = v;
       else if (name === 'wind') wind.calm = calm * v;
       else if (name === 'sharp') {
         fixed = v !== 'auto';
@@ -365,7 +368,7 @@ function loop(now) {
   for (const sec of track.live) sec.update(simT, camera);
   kit.U.uTime.value = simT;
   sky.userData.update(simT, dt, camera);
-  snow.update(simT, camera, track.shift, here, wind);
+  snow.update(simT, camera, track, here, wind);
   powder.update(simT, camera, track, here, wind);
   sound?.update(dt, { wind, camera, track, camS, paused });
   settings.update(dt, clock);

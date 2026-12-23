@@ -53,6 +53,7 @@ export class Section {
     this.piles = [];              // things standing in the snow, which it drifts around (see driftAround)
     this.solids = [];             // houses, as boxes that stop light in the bakes (see gi.js)
     this.zones = [];              // [s, lat, radius] of places kept clear of trees and undergrowth
+    this.halos = [];              // lanterns and lit trees, round which the falling snow is seen best
     this.emit = null;             // its bulbs, as light sources for the bakes
     this.voices = [];             // things in it that make a sound: { kind, p } in its own coordinates (see sound.js)
     this.lmS0 = this.s0 - Math.floor(this.s0 / 4096) * 4096;   // s0 as the ground shader sees it
