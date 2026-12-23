@@ -123,7 +123,7 @@ The same builder makes every conifer, from options listed above `FirVariant`: fu
 - **Boulders.** Split along flat faces, with a pillow of snow on top. Large ones have smaller ones around them.
 - **Lanterns.** On timber posts or iron crooks, tied with a red bow, up to two per section. Each is a light source in the bake, and hangs free so the wind can swing it. The glass is brightest where the line of sight passes near the flame.
 
-These use the spruce shader, so they take the same baked light. Apart from the lantern flames, they are not in the bake's scene model, so they cast no baked shadows. The bare trunks of pines and other tall trees are, and so are the houses, as boxes with a pitched roof.
+These use the spruce shader, so they take the same baked light. Apart from the lantern flames, they are not in the path tracer's scene model, but they do cast shadows (see Shadows and highlights). The bare trunks of pines and other tall trees are in it, and so are the houses, as boxes with a pitched roof.
 
 ## Wind
 
@@ -196,6 +196,17 @@ At most 256 light sources go into one bake. Where there are more bulbs than that
 
 The balance between dark, moonlight and gold is set in a few places: `BULB_I`, `SKY_L` and `MOON_E` in `src/gi.js` for the sources, the colours and the fog in `src/config.js`, and the grades in `src/grade.js` for the finished picture. The spread from dark to light was matched to the reference pictures, in which most of the frame is dark, moonlit snow sits in the middle, and only the lights and the snow close to them are bright.
 
+### Shadows and highlights
+
+The path tracer works in steps of half a metre, too coarse for a fence or a lamp post. So the last step of each bake (`src/shade.js`) lets the true shapes cast shadows. It picks points on the lights: 8 on the moon, 32 over the sky, 4 in each strong lamp and 72 among the small bulbs. For each one it draws the scene as seen from there, and marks the ground that point cannot see. Averaged, this gives soft-edged shadows. It adds two things to a section:
+
+- **A map of the ground** within 20 m of the trail: moonlight past everything, and how much of the lamplight and skylight gets past small things. The last two scale the path traced light, which already knows about trees and houses.
+- **A depth map from the moon,** so that roofs, walls and branches also catch shadows.
+
+Real crowns let some light seep through, so shade is never quite black (`giSeep` in `src/world/kit.js`). Trees sway but their shadows do not, and a lantern's swinging head casts none.
+
+Every surface but snow has a shine that suits it: iron, ribbon and paint most, bark least. It comes from the moon, and from the direction and strength of the lamplight that the probes hold (`GI_FOLIAGE_LIGHT`). Snow stays matt apart from its glitter.
+
 The moon is stored as visibility, not light, so materials can apply it with their own per-pixel normals and footprints and snow clumps still catch it. Sections are built 340 m ahead and stay hidden until their bake is finished, and fog hides everything beyond about 180 m.
 
 Each pass is traced in slices of 2 rays per texel across the whole target, added together, rather than all rays for a few rows at a time. Each draw then has many short-lived pixels, which keeps the GPU busy without any one draw running long. While idle, the baker learns the display's usual frame interval, and while baking it takes only as much work as keeps frames close to it. It caps its pace at about 5 s per section, and lifts the cap only if an unbaked section gets within 200 m.
@@ -232,6 +243,7 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 | `src/main.js` | Renderer, camera rig, start-up, main loop, adaptive resolution |
 | `src/track.js` | Centreline, section plan, style blending, ground height, rebasing |
 | `src/gi.js` | The GPU path tracer and bake queue |
+| `src/shade.js` | Baked shadows of real shapes, from the moon, the sky and the lamps |
 | `src/post.js` | Lit mist, bloom, tone mapping, vignette and grain |
 | `src/grade.js` | The colour grades |
 | `src/settings.js` | The settings panel |

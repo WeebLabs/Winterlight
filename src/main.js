@@ -63,7 +63,7 @@ const root = new THREE.Group();
 scene.add(root);
 const track = new Track(kit, root, opts);
 // Bake each section once the one after it exists; forget a section's bake if it is dropped.
-const baker = new GIBaker(renderer);
+const baker = new GIBaker(renderer, kit.U.tNeedle);
 track.onBuilt = (sec) => {
   const i = track.live.indexOf(sec), prev = track.live[i - 1];
   if (prev) baker.enqueue(prev, track.live[i - 2], sec);

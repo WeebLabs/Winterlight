@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { COLORS, HUES, MIXED, MOON_DIR } from './config.js';
+import { ShadeBaker } from './shade.js';
 
 /*
   Baked global illumination, path traced on the GPU, one section at a time.
@@ -435,9 +436,12 @@ const tilesFor = (n) => { const tx = Math.ceil(Math.sqrt(n)); return [tx, Math.c
 export function makeGIState() {
   const blank = new THREE.DataTexture(new Uint16Array(4), 1, 1, THREE.RGBAFormat, THREE.HalfFloatType);
   blank.needsUpdate = true;
+  const lit = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  lit.needsUpdate = true;
   return {
     baked: false,
     uniforms: {
+      tGIShade: { value: lit }, tGIMoon: { value: null }, uGIMoonM: { value: new THREE.Matrix4() }, uGIShadeOn: { value: 0 },   // see shade.js
       tGITop: { value: blank }, tGIV0: { value: blank }, tGIV1: { value: blank }, tGILM: { value: blank },
       uGIBox: { value: new THREE.Vector4(0, 0, 1, 1) },
       uGIDefY: { value: 0 },
@@ -455,8 +459,9 @@ export function makeGIState() {
 }
 
 export class GIBaker {
-  constructor(renderer) {
+  constructor(renderer, needle) {
     this.renderer = renderer;
+    this.shade = new ShadeBaker(renderer, needle);
     this.jobs = [];
     this.speed = 0.3;        // work per frame, adjusted to keep frames smooth
     this.base = 0;           // the display's usual frame interval (s)
@@ -594,12 +599,14 @@ export class GIBaker {
             else {
               job.part = 'lm';
               job.pass++;
-              if (job.pass >= PASSES) { this.finish(job); job.stage = 'done'; } else this.bindPass(job);
+              if (job.pass >= PASSES) job.stage = 'shade'; else this.bindPass(job);
             }
           }
         }
         return;
       }
+      case 'shade':
+        if (this.shade.step(job, speed)) { this.finish(job); job.stage = 'done'; }
     }
   }
 
@@ -818,6 +825,7 @@ export class GIBaker {
   }
 
   dropTemps(job) {
+    this.shade.drop(job);
     for (const k of ['top', 'lmPos', 'den']) if (job[k]) { job[k].dispose(); job[k] = null; }
     for (const k of ['vol', 'lm']) if (job[k]) for (const t of job[k]) t?.dispose();
     for (const k of ['trees', 'grid', 'emit', 'solids']) if (job[k]) { job[k].dispose(); job[k] = null; }

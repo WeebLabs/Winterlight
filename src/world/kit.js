@@ -4,6 +4,7 @@ import { rng } from '../util.js';
 import { makeFlora, makeTwigTexture } from './flora.js';
 import { COLORS, FOG_DENSITY } from '../config.js';
 import { LAT_MAX, LAT_POW, VOL_H } from '../gi.js';
+import { SHADE_GLSL } from '../shade.js';
 import { WIND, WIND_GLSL, TIE_GLSL } from './wind.js';
 import { makeThings } from './props.js';
 
@@ -38,29 +39,65 @@ uniform sampler2D tGITop, tGIV0, tGIV1, tGILM;
 uniform vec4 uGIBox;
 uniform vec3 uGIVolDim, uGIOrigin, uMoonDirW, uMoonE;
 uniform vec2 uGIVolTiles, uGILmDim;
-uniform float uGIDefY, uGILmS0, uGILmLen;
+uniform float uGIDefY, uGILmS0, uGILmLen, uGIShadeOn;
+uniform sampler2D tGIShade;
+uniform highp sampler2DShadow tGIMoon;
+uniform mat4 uGIMoonM;
+${SHADE_GLSL}
+// the moon as seen past everything near the trail, where there is a map of that; elsewhere mv, the
+// coarse figure. off is how far in front of the surface to ask, so that it does not shade itself.
+// Real crowns are not solid: moonlight seeps down through them, from needle to needle, and comes
+// back up off the lit snow around. s is what is seen past the true shapes, mv the coarse figure:
+// halfway between open sky and thick wood, the most light seeps in.
+float giSeep(float s, float mv) { return mix(0.07 + 0.5 * mv * (1.0 - mv), 1.0, s); }
+float giMoon(vec3 wp, vec3 n, float off, float mv) {
+  vec3 q = (uGIMoonM * vec4(wp - uGIOrigin + n * off + uMoonDirW * off, 1.0)).xyz;
+  float in01 = uGIShadeOn * (1.0 - smoothstep(0.93, 1.0, max(abs(q.x), abs(q.y))));
+  if (in01 <= 0.0) return mv;
+  q = q * 0.5 + 0.5;
+  // a soft edge close by, one look far off
+  if (distance(wp, cameraPosition) > 35.0) return mix(mv, giSeep(texture(tGIMoon, q), mv), in01);
+  vec2 e = 1.3 / vec2(textureSize(tGIMoon, 0));
+  float s = texture(tGIMoon, q + vec3(e.x, e.y * 0.4, 0.0)) + texture(tGIMoon, q + vec3(-e.x * 0.4, e.y, 0.0)) + texture(tGIMoon, q + vec3(-e.x, -e.y * 0.4, 0.0)) + texture(tGIMoon, q + vec3(e.x * 0.4, -e.y, 0.0));
+  return mix(mv, giSeep(s * 0.25, mv), in01);
+}
 vec2 giAtlas(vec2 uv, float layer) {
   vec2 c = clamp(uv, 0.5 / uGIVolDim.xy, 1.0 - 0.5 / uGIVolDim.xy);
   return (vec2(mod(layer, uGIVolTiles.x), floor(layer / uGIVolTiles.x)) + c) / uGIVolTiles;
 }
-vec3 giIrradiance(vec3 wp, vec3 n, out float moonVis) {
+void giProbe(vec3 wp, out vec4 v0, out vec3 v1) {
   vec3 lp = wp - uGIOrigin;
   vec2 uv = clamp((lp.xz - uGIBox.xy) / uGIBox.zw, 0.0, 1.0);
   vec4 tp = texture2D(tGITop, uv);
   float l = (lp.y - (tp.w > 0.5 ? tp.x : uGIDefY)) / ${VOL_H.toFixed(1)} * uGIVolDim.z - 0.5;
   float l0 = clamp(floor(l), 0.0, uGIVolDim.z - 1.0), l1 = min(l0 + 1.0, uGIVolDim.z - 1.0), f = clamp(l - l0, 0.0, 1.0);
   vec2 a = giAtlas(uv, l0), b = giAtlas(uv, l1);
-  vec4 v0 = mix(texture2D(tGIV0, a), texture2D(tGIV0, b), f);
-  vec3 v1 = mix(texture2D(tGIV1, a).xyz, texture2D(tGIV1, b).xyz, f);
+  v0 = mix(texture2D(tGIV0, a), texture2D(tGIV0, b), f);
+  v1 = mix(texture2D(tGIV1, a).xyz, texture2D(tGIV1, b).xyz, f);
+}
+float giLum(vec3 c) { return max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-5); }
+vec3 giFacing(vec4 v0, vec3 v1, vec3 n) { return PI * v0.rgb * max(1.0 + (2.0 / 3.0) * dot(v1, n) / giLum(v0.rgb), 0.0); }
+vec3 giIrradiance(vec3 wp, vec3 n, out float moonVis) {
+  vec4 v0; vec3 v1;
+  giProbe(wp, v0, v1);
   moonVis = v0.a;
-  float lum = max(dot(v0.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-5);
-  return PI * v0.rgb * max(1.0 + (2.0 / 3.0) * dot(v1, n) / lum, 0.0);
+  return giFacing(v0, v1, n);
+}
+// The shine of a surface of roughness r under a light in direction L, times the cosine (GGX).
+float giShine(vec3 n, vec3 V, vec3 L, float r, float f0) {
+  float nl = dot(n, L);
+  if (nl <= 0.0) return 0.0;
+  vec3 h = normalize(V + L);
+  float a = r * r, a2 = a * a, nv = max(dot(n, V), 0.02), nh = max(dot(n, h), 0.0), k = nh * nh * (a2 - 1.0) + 1.0;
+  float vis = 0.5 / (nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2));
+  return a2 / (PI * k * k) * vis * nl * (f0 + (1.0 - f0) * pow(1.0 - max(dot(V, h), 0.0), 5.0));
 }
 float giLatToU(float lat) { return sign(lat) * pow(min(abs(lat) / ${LAT_MAX.toFixed(1)}, 1.0), ${(1 / LAT_POW).toFixed(6)}); }
 vec2 giLmUV(vec2 t) {
   vec2 f = vec2(giLatToU(t.y) * 0.5 + 0.5, clamp((t.x - uGILmS0) / uGILmLen, 0.0, 1.0));
   return (f * (uGILmDim - 1.0) + 0.5) / uGILmDim;
 }`;
+const SKY_LEAK = [0.030, 0.055, 0.115];
 const GLITTER = 9;           // how much brighter a flash is than the light falling on the snow
 const GLITTER_SHARE = 0.10;  // how many of the places for a crystal hold one, 0 to 1
 // Glitter. Snow is strewn with flat crystals, each a tiny mirror: it flashes when the angle between
@@ -114,23 +151,51 @@ const GI_PROBE_LIGHT = /* glsl */ `
   }`;
 // Needles, twigs and the snow on them let light through and scatter it, so foliage is lit softly
 // round to its shaded side, and glows at the edges when the moon stands behind it.
-const SKY_LEAK = [0.030, 0.055, 0.115];
 const GI_FOLIAGE_LIGHT = /* glsl */ `
   {
     vec3 nW = inverseTransformDirection(normal, viewMatrix);
     float mv;
     // the light at a wall is read a little in front of it, clear of the dark inside the house
-    vec3 E = giIrradiance(vGIW + (vFol.y > 0.9 && vFol.x > 1.5 ? nW * 0.8 : vec3(0.0)), nW, mv);
+    vec4 v0; vec3 v1;
+    giProbe(vGIW + (vFol.y > 0.9 && vFol.x > 1.5 ? nW * 0.8 : vec3(0.0)), v0, v1);
+    vec3 E = giFacing(v0, v1, nW);
+    mv = v0.a;
     // The night sky seen through the gaps in the crowns: too fine for the bake, whose trees are soft
     // clouds, but without it a stand with no lamps near it is one black shape.
     if (vFol.y < 0.5 || (vFol.y > 1.5 && vFol.x < 0.5)) E += vec3(${SKY_LEAK.join(', ')}) * (0.35 + 0.65 * max(nW.y, 0.0)) * smoothstep(0.0, 0.12, dot(vColor, vec3(1.0)));
     reflectedLight.indirectDiffuse += E * BRDF_Lambert(material.diffuseColor);
+    mv = giMoon(vGIW, nW, vFol.y < 0.9 || (vFol.y > 1.5 && vFol.x < 0.5) ? 0.16 : 0.035, mv);
     float nl = dot(nW, uMoonDirW), wr = max((nl + 0.45) / 1.45, 0.0);
     float cm = max(dot(normalize(vGIW - cameraPosition), uMoonDirW), 0.0);
     float thin = vFol.y < 0.5 ? 1.0 : (vFol.y > 1.5 ? 0.55 : 0.1);
     float through = thin * (0.16 + 1.5 * pow(cm, 5.0));
     reflectedLight.directDiffuse += mv * uMoonE * (wr * wr + through) * BRDF_Lambert(material.diffuseColor);
     gMoonL = mv * uMoonE; gLampL = lampPart(E);
+    // Shine, by the kind of surface: wrought iron, ribbon, paint and wrapping paper most, then ice,
+    // stone, timber and waxy needles, bark least. Snow and frost have none but their glitter.
+    float gR = 0.0, gA = 0.0, gF = 0.04;
+    if (vFol.y < 0.5) { gR = 0.52; gA = 0.55 * (1.0 - smoothstep(25.0, 40.0, distance(cameraPosition, vGIW))); }
+    else if (vFol.y > 1.5 || vFol.y < 0.9) gA = 0.0;
+    else if (vFol.y < 0.98) { gR = 0.55; gA = 0.8; }
+    else if (vFol.y < 1.03) { gR = 0.36; gA = 1.0; gF = 0.06; }
+    else if (vFol.y < 1.09) { gR = 0.66; gA = 0.7; }
+    else if (vFol.y < 1.15) { gR = 0.50; gA = 0.8; }
+    else if (vFol.y < 1.35) { gR = 0.55; gA = 0.7; }
+    else { gR = 0.16; gA = 1.0; }
+    gA *= 1.0 - smoothstep(0.22, 0.55, giLum(diffuseColor.rgb));
+    if (gA > 0.0 && (vFol.y > 0.5 || distance(cameraPosition, vGIW) < 40.0)) {
+      vec3 Vw = normalize(cameraPosition - vGIW);
+      if (dot(nW, Vw) < 0.0) nW = -nW;
+      vec3 shine = mv * uMoonE * giShine(nW, Vw, uMoonDirW, gR, gF);
+      // The probes say which way most of the light comes from, and how much it keeps to that way:
+      // one lamp gives a small bright spot, light from all round a broad faint one.
+      float one = clamp(length(v1) / (3.0 * giLum(v0.rgb)), 0.0, 1.0);
+      shine += 4.0 * PI * v0.rgb * one * giShine(nW, Vw, normalize(v1 + 1e-6), mix(0.95, gR, smoothstep(0.1, 0.75, one)), gF);
+      // and the rest of the surroundings, mirrored dimly, more toward the rim
+      float rim = pow(1.0 - max(dot(nW, Vw), 0.0), 5.0);
+      shine += giFacing(v0, v1, reflect(-Vw, nW)) / PI * (gF + (1.0 - gR) * (1.0 - gF) * rim) * (1.0 - 0.5 * gR);
+      reflectedLight.directSpecular += shine * gA;
+    }
   }`;
 function giVertex(sh) {
   sh.vertexShader = sh.vertexShader
@@ -665,6 +730,13 @@ float windHeight(vec2 x, float fw, float trail, float bend) {
     vec3 n0W = inverseTransformDirection(gN0, viewMatrix);
     float sky = (1.0 + nW.y) / (1.0 + n0W.y);
     float cav = 1.0 - 0.4 * gCav;
+    // shadows of real shapes near the trail, and how much of the lamps and the sky small things hide
+    vec4 sh = texture2D(tGIShade, vec2(shU(vTrail.y), vTrailS / uGILmLen));
+    float shOn = uGIShadeOn * (1.0 - smoothstep(12.0, 18.5, abs(vTrail.y)));
+    lm.a = mix(lm.a, giSeep(sh.r, lm.a), shOn);
+    sh.gb = mix(vec2(1.0), sh.gb, shOn);
+    lm.rgb += vec3(${SKY_LEAK.map((x) => x * 0.8).join(', ')}) * smoothstep(0.0, 0.12, dot(vColor, vec3(1.0)));   // the sky through the gaps in the crowns, as on the trees
+    lm.rgb *= mix(sh.b, sh.g, smoothstep(0.55, 1.5, lm.r / max(lm.b, 1e-4)));
     reflectedLight.indirectDiffuse += lm.rgb * sky * cav * BRDF_Lambert(material.diffuseColor);
     // Wrapped, and lit a little through the snow. The floor of a hollow sees less of a low moon.
     float nl = max((dot(nW, uMoonDirW) + 0.22) / 1.22, 0.0);

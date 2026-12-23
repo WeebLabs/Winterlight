@@ -102,6 +102,7 @@ export class Decor {
     const th = Math.atan2(-g * ct * c.nx - st * c.dx, -g * ct * c.nz - st * c.dz);
     const pos = new THREE.Vector3(w.x - sec.ox, (y ?? w.y) - sink, w.z - sec.oz), m = new THREE.Matrix4().compose(pos, new THREE.Quaternion().setFromAxisAngle(UP, th), new THREE.Vector3(scale, scale, scale));
     this.put(thing.geo, 'flora', m);
+    if (thing.solids?.length) thing.geo.userData.house = true;   // the bake knows its shape already (see shade.js)
     if (thing.glass) this.put(thing.glass, 'window', m);
     for (const l of thing.lights ?? []) {
       const p = l.p.clone().applyMatrix4(m);
