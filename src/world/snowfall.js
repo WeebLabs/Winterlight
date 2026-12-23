@@ -62,6 +62,7 @@ const SHUTTER = 1 / 45;
 class FlakeBox {
   constructor(shared, n, size, scale) {
     this.box = new THREE.Vector3(...size);
+    this.n = n;
     const seed = new Float32Array(n * 3), a = new Float32Array(n * 4), b = new Float32Array(n * 2);
     for (let i = 0; i < n * 3; i++) seed[i] = Math.random();
     for (let i = 0; i < n; i++) {
@@ -193,12 +194,15 @@ export class Snowfall {
       uCam: { value: new THREE.Vector3() }, uCamV: { value: new THREE.Vector3() }, uWindV: { value: new THREE.Vector2() },
       uMoonDir: { value: MOON_DIR }, uMoonL: MOON_L, tFlake: flakeTexture(), ...giUniforms(),
     };
-    this.boxes = [new FlakeBox(this.shared, 2200, [9, 7, 9], 0.8), new FlakeBox(this.shared, 4400, [20, 12, 20], 1), new FlakeBox(this.shared, 9000, [48, 24, 48], 1.1)];
+    this.boxes = [new FlakeBox(this.shared, 4400, [9, 7, 9], 0.8), new FlakeBox(this.shared, 8800, [20, 12, 20], 1), new FlakeBox(this.shared, 18000, [48, 24, 48], 1.1)];
+    this.amount = 1;
     this.object = new THREE.Group();
     this.object.add(...this.boxes.map((b) => b.mesh));
     this.at = new THREE.Vector3();
     this.t = null;
   }
+  // how much snow is falling: 1 is as designed, and 2 is every flake there is
+  set amount(v) { for (const b of this.boxes) b.mesh.geometry.instanceCount = Math.round(b.n * Math.min(v, 2) / 2); }
   // t is the walk's own time, which stops while it is paused; sec is the section the camera is
   // in: its baked light covers all the boxes
   update(t, camera, shift, sec, wind) {

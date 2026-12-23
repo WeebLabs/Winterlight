@@ -784,8 +784,10 @@ export function makeKit() {
         vec2 d = gl_PointCoord * 2.0 - 1.0;
         float r2 = dot(d, d);
         if (r2 > 1.0) discard;
-        float core = exp(-r2 * 40.0);
-        float halo = exp(-r2 * 5.0) * 0.10;
+        // a small hot filament, and round it the light spread by the glass, the air and the lens:
+        // dim enough to keep its colour, and gone at the edge of the sprite
+        float core = exp(-r2 * 48.0) * 1.15;
+        float halo = exp(-r2 * 11.0) * 0.055 + 0.022 * exp(-r2 * 2.6) * (1.0 - r2);
         gl_FragColor = vec4(vColor * (core + halo), 1.0);
       }`,
     transparent: true,

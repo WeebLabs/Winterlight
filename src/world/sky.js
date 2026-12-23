@@ -126,31 +126,40 @@ export function makeSky() {
         float band = exp(-mwb * mwb);
         float mott = nz(mwUv, 1.0).g, dust = nz(mwUv * 1.7 + 0.4, 1.0).g;
         band *= smoothstep(0.25, 0.7, mott) * (1.0 - 0.75 * smoothstep(0.48, 0.66, dust) * exp(-mwb * mwb * 5.0));
-        vec3 st = stars(d, 260.0, 0.05 + 0.05 * band, 0.07, 1.6) + stars(d, 95.0, 0.03, 0.12, 5.0);
-        st += vec3(0.030, 0.036, 0.058) * band;
+        vec3 st = stars(d, 260.0, 0.018 + 0.03 * band, 0.06, 1.2) + stars(d, 95.0, 0.010, 0.10, 4.0);
+        st += vec3(0.018, 0.024, 0.036) * band;
 
         /* thin cloud on a flat layer overhead, so it stretches toward the horizon */
         vec2 cp = d.xz / (e + 0.16);
         float c1 = nz(cp * 0.085 - uTime * vec2(0.00045, 0.0003), 0.0).r;
         float c2 = nz(cp * vec2(0.21, 0.27) - uTime * vec2(0.0009, 0.0004) + c1 * 0.12, 0.0).g;
-        float cl = smoothstep(0.44, 0.78, c1 * 0.62 + c2 * 0.42) * smoothstep(0.0, 0.12, e);
+        // it is snowing, so there is cloud nearly everywhere: thick banks, and thin places between
+        float cl = (0.38 + 0.62 * smoothstep(0.40, 0.72, c1 * 0.62 + c2 * 0.42)) * smoothstep(0.0, 0.12, e);
         float edge = cl * (1.0 - cl) * 4.0;
         vec3 clCol = uHorizon * 0.85 + vec3(0.030, 0.042, 0.070) + vec3(0.13, 0.16, 0.22) * (pow(md, 5.0) * 0.5 + pow(md, 60.0) * 3.0) * (0.45 + 0.55 * edge);
         float air = smoothstep(0.02, 0.32, e);   // the thick air low down hides the stars
-        col += st * air * (1.0 - 0.9 * cl) * (1.0 - smoothstep(0.985, 0.9985, md));
+        col += st * air * pow(1.0 - cl, 2.0) * (1.0 - smoothstep(0.985, 0.9985, md));
 
-        /* the moon: a soft limb, darker seas, and a small corona */
-        float ma = acos(clamp(md, 0.0, 1.0)), mr = 0.0165;
-        float disc = 1.0 - smoothstep(mr - max(uPix, 0.0008), mr + max(uPix, 0.0008), ma);
+        /* the moon: a few days short of full, with its seas where they are, seen through the thin
+           cloud, which spreads its light into a glow with the faint brown rim of a corona */
+        float ma = length(cross(d, uMoonDir)) + (dot(d, uMoonDir) < 0.0 ? 9.0 : 0.0), mr = 0.0095;
+        float disc = 1.0 - smoothstep(mr - max(uPix, 0.0005), mr + max(uPix, 0.0005), ma);
         if (disc > 0.0) {
           vec3 mx = normalize(cross(vec3(0.0, 1.0, 0.0), uMoonDir)), my = cross(uMoonDir, mx);
           vec2 mp = vec2(dot(d, mx), dot(d, my)) / mr;
-          float sea = smoothstep(0.42, 0.62, nz(mp * 0.11 + 0.23, 0.0).r) * 0.42 + (nz(mp * 0.4, 0.0).g - 0.5) * 0.35;
-          float limb = 0.72 + 0.28 * sqrt(max(1.0 - dot(mp, mp), 0.0));
-          col = mix(col, vec3(1.0, 0.97, 0.90) * 1.75 * limb * (1.0 - sea), disc);
+          vec2 mq = mp + (vec2(nz(mp * 0.13, 0.0).g, nz(mp * 0.13 + 0.5, 0.0).g) - 0.5) * 0.5;
+          float sea = 0.0;
+          ${[[-0.30, 0.48, 0.30], [0.24, 0.42, 0.19], [0.42, 0.16, 0.22], [-0.62, 0.12, 0.30], [-0.42, -0.20, 0.24], [-0.16, -0.34, 0.20], [0.60, -0.08, 0.15], [0.76, 0.28, 0.10], [0.44, -0.24, 0.11]]
+            .map(([x, y, r]) => `sea = max(sea, smoothstep(${(r * 1.5).toFixed(3)}, ${(r * 0.3).toFixed(3)}, length(mq - vec2(${x.toFixed(2)}, ${y.toFixed(2)}))));`).join('\n          ')}
+          vec3 mn = vec3(mp, sqrt(max(1.0 - dot(mp, mp), 0.0)));
+          // a rough ball lit from beside the eye: flat to the limb, and dark past the terminator
+          float day = smoothstep(-0.02, 0.32, dot(mn, vec3(0.50, 0.14, 0.855)));
+          col = mix(col, vec3(1.0, 0.95, 0.86) * 2.6 * day * (1.0 - 0.45 * sea + (nz(mp * 0.3, 0.0).g - 0.5) * 0.4), disc);
         }
-        col += vec3(0.16, 0.19, 0.25) * exp(-max(ma - mr, 0.0) * 42.0) * (1.0 - disc);
-        col = mix(col, clCol, cl * 0.72);
+        float mo = max(ma - mr * 0.5, 0.0), veil = 0.35 + 0.9 * cl;
+        col = mix(col, clCol, cl * 0.72 * (1.0 - 0.85 * disc));
+        col += (vec3(0.36, 0.39, 0.42) * exp(-mo * 85.0) * (1.0 - 0.7 * disc) + vec3(0.065, 0.082, 0.100) * exp(-mo * 17.0)
+          + vec3(0.070, 0.036, 0.012) * exp(-pow((ma - 0.040) / 0.012, 2.0))) * veil;
 
         /* a shooting star, now and then */
         if (uMeteor.w >= 0.0) {

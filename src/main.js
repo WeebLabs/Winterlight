@@ -7,6 +7,7 @@ import { Sound } from './sound.js';
 import { Track } from './track.js';
 import { GIBaker, makeGIState } from './gi.js';
 import { makePost } from './post.js';
+import { Settings } from './settings.js';
 import { damp } from './util.js';
 import { COLORS, FOG_DENSITY, SPEED, EYE } from './config.js';
 
@@ -22,6 +23,7 @@ window.__winterStarted = true;
    ?freeze        hold still (for screenshots)
    ?sound         try to start the sound without waiting for a click
    ?nosound       no sound at all
+   ?grade=ID      start with this colour grade (the ids are in src/grade.js)
 */
 const q = new URLSearchParams(location.search);
 const opts = {
@@ -30,6 +32,7 @@ const opts = {
   villageAfter: q.has('villages') ? 1 : undefined,
   start: parseFloat(q.get('s')) || 0,
   speed: q.has('speed') ? parseFloat(q.get('speed')) : SPEED,
+  pace: 1,
   freeze: q.has('freeze'),
   look: (q.get('look') || '0,0').split(',').map((v) => THREE.MathUtils.degToRad(parseFloat(v) || 0)),
 };
@@ -95,9 +98,10 @@ function resize() {
 window.addEventListener('resize', resize);
 resize();
 
+let fixed = false;                   // the resolution was chosen in the settings
 let perfAcc = 0, perfN = 0, lastDrop = -1e9, lastChange = -1e9;
 function adapt(raw, clock) {
-  if (raw > 0.25) return;            // tab switch or a hitch
+  if (fixed || raw > 0.25) return;   // or a tab switch, or a hitch
   perfAcc += raw; perfN++;
   if (perfN < 90) return;
   const avg = (perfAcc / perfN) * 1000;
@@ -114,6 +118,7 @@ function adapt(raw, clock) {
 /* ---------------- gaze: the view turns gently toward the pointer ---------------- */
 const gaze = { x: 0, y: 0, tx: 0, ty: 0 };
 window.addEventListener('pointermove', (e) => {
+  if (settings.owns(e)) return;
   gaze.tx = (e.clientX / window.innerWidth) * 2 - 1;
   gaze.ty = (e.clientY / window.innerHeight) * 2 - 1;
 });
@@ -151,18 +156,50 @@ canvas.addEventListener('pointerup', (e) => {
   else if (caster.ray.direction.y > 0.12) sky.userData.shoot(caster.ray.direction.clone());
 });
 
+/* ---------------- settings ---------------- */
+const calm = wind.calm;
+const settings = new Settings({
+  post, sound, grade: q.get('grade'), keep: !opts.freeze,
+  on: {
+    change(name, v) {
+      if (name === 'speed') opts.pace = v;
+      else if (name === 'snow') snow.amount = v;
+      else if (name === 'wind') wind.calm = calm * v;
+      else if (name === 'sharp') {
+        fixed = v !== 'auto';
+        scale = fixed ? +v : 1;
+        perfAcc = perfN = 0;
+        resize();
+      }
+    },
+    fullscreen: () => toggleFull(),
+    newForest() {
+      const u = new URL(location.href);
+      u.searchParams.set('seed', 1 + Math.floor(Math.random() * 99999));
+      u.searchParams.delete('s');
+      location.href = u.href;
+    },
+  },
+});
+
 /* ---------------- input ---------------- */
 let paused = opts.freeze;
 window.addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === 'f' || e.key === 'F') toggleFull();
+  // the panel's own controls use these
+  if (settings.owns(e) && (e.key === ' ' || e.key.startsWith('Arrow'))) return;
+  if (e.key === ',' && titleDone) settings.show(!settings.open);
+  else if (e.key === 'Escape') settings.show(false);
+  else if (e.key === 'f' || e.key === 'F') toggleFull();
   else if (e.key === ' ') { paused = !paused; e.preventDefault(); }
   else if (sound && (e.key === 's' || e.key === 'S')) {
     if (e.repeat) return;
     sound.toggle();
+    settings.syncSound();
     say(sound.on ? `Sound ${Math.round(sound.volume * 100)}%` : 'Sound off');
   } else if (sound && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
     sound.setVolume(sound.volume + (e.key === 'ArrowUp' ? 0.05 : -0.05));
+    settings.syncSound();
     say(sound.on ? `Sound ${Math.round(sound.volume * 100)}%` : 'Sound off');
     e.preventDefault();
   }
@@ -186,7 +223,7 @@ function say(text, ms = 1600) {
   clearTimeout(noteT);
   noteT = setTimeout(() => noteEl.classList.remove('on'), ms);
 }
-window.addEventListener('dblclick', toggleFull);
+window.addEventListener('dblclick', (e) => { if (!settings.owns(e)) toggleFull(); });
 function toggleFull() {
   if (document.fullscreenElement) document.exitFullscreen?.();
   else document.documentElement.requestFullscreen?.().catch(() => {});
@@ -204,9 +241,12 @@ const titleOn = !!titleEl && !q.has('notitle') && !opts.freeze;
 if (titleEl && !titleOn) titleEl.remove();
 if (titleOn) canvas.classList.add('soft');
 let titleDone = !titleOn;
+document.body.classList.add('idle');   // no pointer or button until the mouse moves
+document.body.classList.toggle('walking', titleDone && !opts.freeze);
 function clearTitle() {
   if (titleDone) return;
   titleDone = true;
+  document.body.classList.add('walking');
   titleEl.classList.add('gone');
   canvas.classList.remove('soft');
   setTimeout(() => titleEl.remove(), 2600);
@@ -311,7 +351,7 @@ function loop(now) {
   clock += dt;
   if (!paused) {
     simT += dt;
-    camS += dt * opts.speed * (reduceMotion ? 0.35 : 1);
+    camS += dt * opts.speed * opts.pace * (reduceMotion ? 0.35 : 1);
   }
   gaze.x = damp(gaze.x, gaze.tx, 1.2, dt);
   gaze.y = damp(gaze.y, gaze.ty, 1.2, dt);
@@ -328,6 +368,7 @@ function loop(now) {
   snow.update(simT, camera, track.shift, here, wind);
   powder.update(simT, camera, track, here, wind);
   sound?.update(dt, { wind, camera, track, camS, paused });
+  settings.update(dt, clock);
   post.render(clock);
   const job = baker.jobs[0];
   baker.step(raw, 1, !!job && job.sec.s0 < camS + 200);
@@ -348,5 +389,5 @@ function loop(now) {
 }
 
 // for debugging from the console
-window.__winter = { THREE, renderer, scene, camera, track, kit, post, baker, sky, snow, powder, wind, sound, placeCamera, look: opts.look, get s() { return camS; }, set s(v) { camS = v; } };
+window.__winter = { THREE, renderer, scene, camera, track, kit, post, baker, sky, snow, powder, wind, sound, settings, placeCamera, look: opts.look, get s() { return camS; }, set s(v) { camS = v; } };
 start();

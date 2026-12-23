@@ -22,6 +22,7 @@ Then open `http://localhost:8766`.
 | Any click or key | Starts the sound (browsers do not allow it sooner) |
 | `S` | Turns the sound on or off |
 | Up and down arrows | Change the volume |
+| `,` or the button in the corner | Opens the settings |
 
 | Page option | Effect |
 | --- | --- |
@@ -35,7 +36,25 @@ Then open `http://localhost:8766`.
 | `?look=yaw,pitch` | Turns the view by that many degrees, for screenshots |
 | `?sound` | Starts the sound without waiting for a click, where the browser allows it |
 | `?nosound` | No sound at all |
+| `?grade=ID` | Starts with that colour grade (`winterlight`, `golden`, `rose`, `violet`, `teal`, `forest`, `slate`, `postcard`, `deep`) |
 | `?diag` | Logs start-up timings and long frames to the console and `window.__diag` |
+
+## Settings
+
+Move the mouse and a button appears in the bottom right corner. It opens a panel (`src/settings.js`) with:
+
+- **Colour grade.** Nine of them, each shown on the view as it is now.
+- **Picture.** Brightness, contrast, colour, warmth, glow, film grain and resolution. Left on Automatic, the resolution drops only when frames take too long.
+- **The walk.** Pace, falling snow, wind and mist.
+- **Sound.** On or off, and the volume.
+
+What you choose is remembered between visits. Reset puts everything but the sound back. `?freeze` ignores the remembered settings, so screenshots always come out the same.
+
+## Colour grades
+
+A grade (`src/grade.js`) sets the exposure and contrast, and says what colour the moonlight and the lamplight should look. Nearly everything in the scene is lit by a mixture of those two, so one colour matrix takes both to their new colours and every mixture follows.
+
+Each grade was fitted to the reference pictures. A set of 11 views of the walk was graded, and the numbers were adjusted until the views matched a picture's spread from dark to light, and the average colour of its blues and its golds at each brightness. The fit pulls gently toward the original look, so a picture with no moonlight or no lamplight in it cannot push the other too far. The default, Winterlight, was fitted to the four pictures that look most like photographs.
 
 ## How the trail is put together
 
@@ -174,7 +193,7 @@ There are no real-time lights. Each section is lit by `src/gi.js`, which path tr
 
 At most 256 light sources go into one bake. Where there are more bulbs than that, the strong ones, such as lanterns, always keep their place, and the rest are thinned out evenly without losing any power. Single lights and strings cast more light than their looks suggest (`cast` in `src/world/decor.js`), so that they leave a pool on the snow.
 
-The balance between dark, moonlight and gold is set in a few places: `BULB_I`, `SKY_L` and `MOON_E` in `src/gi.js` for the sources, the colours and the fog in `src/config.js`, and `GRADE` there for the finished picture. The spread from dark to light was matched to the reference pictures, in which most of the frame is dark, moonlit snow sits in the middle, and only the lights and the snow close to them are bright.
+The balance between dark, moonlight and gold is set in a few places: `BULB_I`, `SKY_L` and `MOON_E` in `src/gi.js` for the sources, the colours and the fog in `src/config.js`, and the grades in `src/grade.js` for the finished picture. The spread from dark to light was matched to the reference pictures, in which most of the frame is dark, moonlit snow sits in the middle, and only the lights and the snow close to them are bright.
 
 The moon is stored as visibility, not light, so materials can apply it with their own per-pixel normals and footprints and snow clumps still catch it. Sections are built 340 m ahead and stay hidden until their bake is finished, and fog hides everything beyond about 180 m.
 
@@ -198,9 +217,9 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 ## Mist, bloom and sky
 
 - **Mist** (`src/post.js`). At a quarter of the resolution, each view ray is marched through the air, picking up the light the baker stored in the probe grids. The halo round a lit tree and the shafts of moonlight between trunks are therefore the path-traced light itself. `MIST` in `src/config.js` sets how thick it is. The scene's own fog still does the dimming with distance.
-- **Grade** (`src/post.js`). Contrast is raised about a fixed middle brightness, by brightness alone so colours keep their hue, before the tone curve.
+- **Grade** (`src/post.js`). Contrast is raised about a fixed middle brightness, by brightness alone so colours keep their hue. Then come the grade's colours and the tone curve, which is AgX: as a light grows brighter it pales toward white as on film, without its hue sliding.
 - **Bloom** (`src/post.js`). A chain of half-size copies, blurred on the way down and up. It replaces Three's `UnrealBloomPass`, whose glows came out square.
-- **Sky** (`src/world/sky.js`). Fine stars, a faint Milky Way, drifting cloud lit by the moon, the moon, and snowy mountains above ridges of dark spruces. A shooting star crosses now and then.
+- **Sky** (`src/world/sky.js`). Since it is snowing, there is thin cloud nearly everywhere, and stars show faintly where it opens. The moon is a few days short of full and about twice its true size, with its seas in their places, and the cloud spreads its light into a glow with a faint brown rim. Below are snowy mountains above ridges of dark spruces. A shooting star crosses now and then.
 - **Falling snow** (`src/world/snowfall.js`). The flakes hold their place in the world and the walk goes through them. They are densest within a few metres, where they can be seen to stream past; distant ones are smaller and dimmer. Most flakes are ragged clumps of crystals and a few are single six-armed crystals, drawn once at start-up (`src/world/flakes.js`). They turn over as they fall, with the big clumps dropping fastest, and ride the same wind as the trees. Each is drawn out slightly along its path, and those right by the lens are out of focus. A small dense box of flakes surrounds the camera, inside a large sparse one. Every flake reads the baked light where it is, so it turns gold near a lit tree. Now and then a branch sheds its snow.
 
 ## Files
@@ -212,6 +231,8 @@ The drifts and the new trail have only been timed while the GPU was busy with ot
 | `src/track.js` | Centreline, section plan, style blending, ground height, rebasing |
 | `src/gi.js` | The GPU path tracer and bake queue |
 | `src/post.js` | Lit mist, bloom, tone mapping, vignette and grain |
+| `src/grade.js` | The colour grades |
+| `src/settings.js` | The settings panel |
 | `src/sound.js` | What the walker hears: the wind, footsteps and the sounds of the scene |
 | `src/voices.js`, `src/synth.js` | The synthesised sounds, and the worker that makes them |
 | `src/sections/` | Section types: the base class, the forest and its landmarks, and the village |

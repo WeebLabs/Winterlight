@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { VOL_H } from './gi.js';
-import { COLORS, FOG_DENSITY, MOON_DIR, MIST, GRADE } from './config.js';
+import { COLORS, FOG_DENSITY, MOON_DIR, MIST } from './config.js';
+import { MIDDLE, PRESETS, gradeMatrix } from './grade.js';
 
 /*
   Everything after the scene is drawn, in four steps:
@@ -14,7 +15,7 @@ import { COLORS, FOG_DENSITY, MOON_DIR, MIST, GRADE } from './config.js';
      dimming with distance; this pass only adds light.
   3. Bloom: a chain of half-size copies, blurred on the way down and again on the way up,
      which gives round, smooth glows of every width.
-  4. One final pass puts these together, tone maps (ACES), grades and dithers.
+  4. One final pass puts these together, tone maps (AgX), grades and dithers.
 */
 
 const VERT = /* glsl */ `
@@ -179,13 +180,22 @@ in vec2 vUv;
 out vec4 o0;
 uniform sampler2D tScene, tBloom;
 uniform vec2 uBloomPx;
-uniform float uTime, uAspect, uExposure, uBloom;
-uniform vec2 uGrade;   // contrast, and the brightness it leaves alone
+uniform float uTime, uAspect, uExposure, uBloom, uGrain;
+uniform mat3 uTint;    // the grade's colours (see grade.js)
+uniform vec3 uGrade;   // contrast, the brightness it leaves alone, and strength of colour
 ${VOL_AT}
-vec3 aces(vec3 c) {   // Stephen Hill's fit
-  c = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777) * c;
-  c = (c * (c + 0.0245786) - 0.000090537) / (c * (0.983729 * c + 0.4329510) + 0.238081);
-  return clamp(mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602) * c, 0.0, 1.0);
+// Troy Sobotka's AgX, in Benjamin Wrensch's fit. Like film, it lets a light pale toward white as
+// it grows brighter, without its hue sliding: with the ACES curve orange went yellow, and the
+// blue of the night violet.
+vec3 agx(vec3 c) {
+  c = mat3(0.842479, 0.0423282, 0.0423757, 0.0784336, 0.878469, 0.0784336, 0.0792237, 0.0791661, 0.879143) * c;
+  c = clamp((log2(max(c, 1e-10)) + 12.47393) / 16.5, 0.0, 1.0);
+  vec3 x2 = c * c, x4 = x2 * x2;
+  c = 15.5 * x4 * x2 - 40.14 * x4 * c + 31.96 * x4 - 6.868 * x2 * c + 0.4298 * x2 + 0.1191 * c - 0.00232;
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = l + (c - l) * uGrade.z;
+  c = mat3(1.19688, -0.0528969, -0.0529716, -0.0980209, 1.1519, -0.0980435, -0.0990297, -0.0989612, 1.15107) * c;
+  return pow(clamp(c, 0.0, 1.0), vec3(2.2));
 }
 void main() {
   vec3 c = texture(tScene, vUv).rgb + volAt(vUv);
@@ -198,14 +208,11 @@ void main() {
   // stand out. It eases off in the highlights, which the tone curve then rolls away.
   float y = max(dot(c, vec3(0.2126, 0.7152, 0.0722)) / uGrade.y, 1e-4);
   c *= pow(min(y, 4.0), uGrade.x - 1.0);
-  c = aces(c * uExposure);
-  // a touch more colour in the lights, and lifted, faintly blue shadows
-  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  c = mix(vec3(l), c, 1.12);
-  c = max(c, 0.0) + vec3(0.0008, 0.0014, 0.0030) * (1.0 - l);
+  c = max(uTint * c, 0.0);
+  c = agx(c * uExposure);
   c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
   float n = fract(sin(dot(gl_FragCoord.xy + fract(uTime * 7.13) * vec2(91.7, 37.3), vec2(12.9898, 78.233))) * 43758.5453);
-  c += (n - 0.5) * 0.014;   // grain, which also hides banding in the dark gradients
+  c += (n - 0.5) * uGrain;   // grain, which also hides banding in the dark gradients
   o0 = vec4(c, 1.0);
 }`;
 
@@ -238,6 +245,7 @@ function noise3D(n = 32) {
 
 const BLOOM_LEVELS = 7;
 const VOL_DIV = 4;
+const BLOOM = 0.16, GRAIN = 0.014;
 
 export function makePost(renderer, scene, camera, kit, track) {
   const hdr = (o = {}) => new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false, ...o });
@@ -270,7 +278,8 @@ export function makePost(renderer, scene, camera, kit, track) {
   });
   const mFinal = mat(FINAL_FRAG, {
     tScene: { value: sceneRT.texture }, tBloom: { value: chain[0].texture }, uBloomPx: v2(), ...volU,
-    uTime: { value: 0 }, uAspect: { value: 1 }, uExposure: { value: GRADE.exposure }, uGrade: { value: new THREE.Vector2(GRADE.contrast, GRADE.middle) }, uBloom: { value: 0.16 },
+    uTime: { value: 0 }, uAspect: { value: 1 }, uBloom: { value: BLOOM }, uGrain: { value: GRAIN },
+    uExposure: { value: PRESETS[0].exposure }, uGrade: { value: new THREE.Vector3(PRESETS[0].contrast, MIDDLE, PRESETS[0].colour) }, uTint: { value: gradeMatrix(PRESETS[0]) },
   });
 
   const tri = new THREE.BufferGeometry();
@@ -284,6 +293,35 @@ export function makePost(renderer, scene, camera, kit, track) {
   return {
     sceneRT, uniforms: { mist: mVol.uniforms, final: mFinal.uniforms, first: mFirst.uniforms },
     programs: [mVol, mBlur, mFirst, mDown, mUp, mFinal], quadScene: qs, quad, quadCam: qc,
+    // how the picture is finished (grade.js), and how thick the glow, the grain and the mist are,
+    // where 1 is as designed
+    setLook(g, u = mFinal.uniforms) {
+      u.uExposure.value = g.exposure;
+      u.uGrade.value.set(g.contrast, MIDDLE, g.colour);
+      u.uTint.value.copy(g.tint);
+      u.uBloom.value = BLOOM * (g.glow ?? 1);
+      u.uGrain.value = GRAIN * (g.grain ?? 1);
+      if (g.mist !== undefined) mVol.uniforms.uMist.value = MIST.density * g.mist;
+    },
+    // The last frame, small, as each of these grades would finish it: rows of pixels, one picture
+    // after the other.
+    async preview(grades) {
+      const u = mFinal.uniforms, h = 108, w = Math.max(48, Math.min(320, Math.round(h * u.uAspect.value))), n = grades.length;
+      const rt = new THREE.WebGLRenderTarget(w, h * n, { depthBuffer: false }), auto = renderer.autoClear;
+      const was = { exposure: u.uExposure.value, contrast: u.uGrade.value.x, colour: u.uGrade.value.z, tint: u.uTint.value.clone(), glow: u.uBloom.value / BLOOM, grain: u.uGrain.value / GRAIN };
+      renderer.autoClear = false;
+      grades.forEach((g, i) => {
+        this.setLook({ ...g, grain: 0 });
+        rt.viewport.set(0, i * h, w, h);
+        draw(mFinal, rt);
+      });
+      this.setLook(was);
+      renderer.setRenderTarget(null);
+      renderer.autoClear = auto;
+      const data = new Uint8Array(w * h * n * 4);
+      try { await renderer.readRenderTargetPixelsAsync(rt, 0, 0, w, h * n, data); } finally { rt.dispose(); }
+      return { data, w, h };
+    },
     setSize(w, h, pr) {
       const W = Math.max(8, Math.floor(w * pr)), H = Math.max(8, Math.floor(h * pr));
       sceneRT.setSize(W, H);
