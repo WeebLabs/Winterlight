@@ -25,10 +25,12 @@ import { BRIDGE } from './world/props.js';
 
 const DS = 0.5;          // centreline sample spacing (m)
 export const BLEND = 30; // half-width of the style blend at a seam (m)
-const AHEAD = 340;       // build this far ahead
-const LIT = 240;         // and always one more than the last section that begins within this: a section
+const AHEAD = 400;       // build this far ahead
+const LIT = 300;         // and always one more than the last section that begins within this: a section
                          // is baked once the next one exists, and a village is long enough to reach past
-                         // AHEAD on its own (fog hides all beyond ~180 m; see inViewBaked in main.js)
+                         // AHEAD on its own. That leaves over a minute for baking it, a little in each
+                         // frame, before it can be seen (fog hides all beyond ~180 m; see DUE in main.js)
+const SHOW = 230;        // sections are drawn from this near, once they are baked
 const BEHIND = 30;       // drop sections once they are this far behind
 const BUILD_MS = 2;       // time spent each frame on the section being built (ms)
 const REBASE = 1000;     // move the scene origin after this many metres
@@ -343,7 +345,7 @@ export class Track {
     const spec = this.plan[this.specIndexAt(s0 + 0.01)];
     this.ensureCL(spec.s0 + spec.length + BLEND + 10);
     const sec = new spec.def.cls(this, spec);
-    sec.build();
+    yield* sec.build();
     yield;
     yield* sec.groundSteps();
     sec.place();
@@ -381,6 +383,7 @@ export class Track {
     this.trimCL(keep - 5);
     while (this.plan.length > 2 && this.plan[0].s0 + this.plan[0].length < keep - BLEND) this.plan.shift();
   }
+  show(camS) { for (const sec of this.live) sec.group.visible = sec.gi.baked && sec.s0 < camS + SHOW; }
   // Move the scene origin to the camera once it has gone far enough. Returns true if it moved.
   rebase(wx, wz) {
     const dx = wx - this.shift.x, dz = wz - this.shift.z;

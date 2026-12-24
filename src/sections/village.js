@@ -24,7 +24,7 @@ function topOf(geo, x, z) {
   - street lamps, and strings of lights over the road.
 */
 export class VillageSection extends Section {
-  build() {
+  *build() {
     const T = this.track, kit = this.kit, K = kit.things, r = rng(this.spec.seed), decor = new Decor(this, r);
     const items = this.scatterTrees(), S = (x) => this.s0 + x, side = r() < 0.5 ? 1 : -1, L = this.length;
     const taken = [];   // [s, lat, radius] of what stands so far
@@ -39,6 +39,7 @@ export class VillageSection extends Section {
       return it;
     };
 
+    yield;
     /* ---- the ends of the village ---- */
     for (const x of [16, L - 16]) {
       const gm = decor.prop(K.gate, S(x), 0.001, { turn: Math.PI / 2, lights: CLASSIC, y: T.groundH(S(x), 4.9) - 0.05 });
@@ -49,6 +50,7 @@ export class VillageSection extends Section {
     }
     decor.prop(K.signpost, S(9), side * (T.styleAt(S(9)).trailHalf + 1.3), { turn: 0.9, pile: 'post' });
 
+    yield;
     /* ---- the square ---- */
     const mid = S(L / 2 + 4), A = side, B = -side;
     // the church stands with its tower to the road
@@ -69,6 +71,7 @@ export class VillageSection extends Section {
     decor.prop(K.well, mid - 10.5, A * 7.6, { turn: 0.5, pile: 'shrub' }); take(mid - 10.5, A * 7.6, 1.8);
     decor.prop(K.sleigh, mid - 4.6, A * 6.1, { turn: 0.5 }); take(mid - 4.6, A * 6.1, 1.8);
 
+    yield;
     /* ---- houses ---- */
     const rails = [];   // [s, side] of the middle of each length of fence
     let last = -1;
@@ -110,6 +113,7 @@ export class VillageSection extends Section {
       for (let x = 22 + 10 * r(); x < L - 18; x += 17 + 7 * r()) house(S(x), g * (23 + 4 * r()), 0.5 * (r() - 0.3), true);
     }
 
+    yield;
     /* ---- the road: lamps, and lights strung across it from house to house ---- */
     for (let x = 24, g = side; x < L - 18; x += 15.5, g = -g) { const s = S(x + 2 * r()); if (free(s, g * 4.5, 0.3)) decor.lantern(s, g * 4.5, true); }
     for (let x = 34, k = 0; x < L - 26; x += 14 + 5 * r(), k++) {
@@ -119,6 +123,7 @@ export class VillageSection extends Section {
       decor.span(P[0], POST, P[1], POST, 0.075, k % 3 === 1 ? WARM : CLASSIC);
     }
 
+    yield;
     /* ---- trees among the houses and behind them ---- */
     for (let k = 0; k < 90; k++) {
       const g = r() < 0.5 ? -1 : 1, s = S(6 + r() * (L - 12)), a = 9 + 25 * r() ** 0.8, H = 3 + 9 * r() * Math.min(1, a / 22);
@@ -135,9 +140,12 @@ export class VillageSection extends Section {
     this.voices.push({ kind: 'bell', p: new THREE.Vector3(tower.x, tower.y + 10, tower.z) });
 
     for (const it of items) if (!it.dead && !it.used && !free(it.s, it.lat, it.low * 0.8)) it.dead = true;
+    yield;
     this.scatterFlora(items);
     this.items = items;
+    yield;
     this.addTrees(items);
+    yield;
     decor.finish();
   }
 }

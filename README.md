@@ -212,24 +212,32 @@ Real crowns let some light seep through, so shade is never quite black (`giSeep`
 
 Every surface but snow has a shine that suits it: iron, ribbon and paint most, bark least. It comes from the moon, and from the direction and strength of the lamplight that the probes hold (`GI_FOLIAGE_LIGHT`). Snow stays matt apart from its glitter.
 
-The moon is stored as visibility, not light, so materials can apply it with their own per-pixel normals and footprints and snow clumps still catch it. Sections are built 340 m ahead and stay hidden until their bake is finished, and fog hides everything beyond about 180 m.
+The moon is stored as visibility, not light, so materials can apply it with their own per-pixel normals and footprints and snow clumps still catch it. Sections are built 400 m ahead and stay hidden until their bake is finished, and fog hides everything beyond about 180 m.
 
-Each pass is traced in slices of 2 rays per texel across the whole target, added together, rather than all rays for a few rows at a time. Each draw then has many short-lived pixels, which keeps the GPU busy without any one draw running long. While idle, the baker learns the display's usual frame interval, and while baking it takes only as much work as keeps frames close to it. It caps its pace at about 5 s per section, and lifts the cap only if an unbaked section gets within 200 m.
+Each pass is traced in slices of 2 rays per texel across the whole target, added together, rather than all rays for a few rows at a time. Each draw then has many short-lived pixels, which keeps the GPU busy without any one draw running long. A section has over a minute before it can be seen, and the baker spreads the work evenly over it, finishing by the time the section is 200 m away. It works in gulps, one every few frames, because even the thinnest slice costs the GPU about a millisecond to set up.
 
-Measured on an Apple M1 Max in headless Chrome, on a 60 Hz clock:
+### Keeping it smooth
 
-| | Before the drifts | Before the mist and undergrowth |
+`src/pace.js` watches how long frames take and picks the resolution. It begins at up to 8 million pixels and finds its level behind the title, then remembers it for that size of window. It lowers the resolution only when nearly half of all frames come late, never below half of the display's own. For a steady few late frames it takes one further step of 6%.
+
+The rest is a matter of never doing much at once:
+
+- **Order.** Trees are drawn nearest first, then the ground, then the sky, so what is hidden is not shaded. The ground shader is the dearest, and skips every kind of print that cannot reach a pixel.
+- **Building.** A new section is built in steps of a millisecond or two (`*build` and `*groundSteps`).
+- **Trees.** Sections take turns to sort their trees by distance, and send the GPU only what has changed.
+- **First use.** One of everything is drawn, out of sight, at start-up, and each animal as soon as it is built. Skinned meshes are given their bounding sphere, or Three.js works it out from every hair the first time it draws one, which took a whole frame.
+
+Measured on an Apple M1 Max in headless Chrome on a 60 Hz clock, walking the same stretch with the version before this work and with this one. A frame is late if it takes over 20 ms:
+
+| | Before | Now |
 | --- | --- | --- |
-| GPU time per frame, 1656 × 1626 | 4.9 to 5.2 ms | 4.8 to 5.2 ms |
-| GPU time per frame, 3024 × 1964 | 8.9 to 9.4 ms | 9.8 to 10.5 ms |
+| Forest, 1600 × 900, twice the usual speed | longest 50 ms, when an animal appeared | 5 late in 7,791, longest 67 ms |
+| Village, 3200 × 1800 | 4% late, longest 150 ms | 2% late, none in the last 20 s |
+| Forest, 6720 × 3780 | 39% late, longest 267 ms | 5% late, 1% in the last 15 s, longest 150 ms |
 
-The two versions were timed in turn, twice each. While the laptop is busy or throttled, readings can be two or three times higher.
-
-The drifts and the new trail have only been timed while the GPU was busy with other work. Run in turn with the version before them at 1656 × 1626, they made a frame up to about 20% slower, and typically about 10%. The later rebuild of the trees draws around a million more triangles a frame, but its GPU time, also measured on a busy machine, was within the noise. The mixed forest draws about the same number of triangles as the one before it, in about 70 more draw calls, and has not been timed reliably yet. The latest work on the boughs and the deeper forest adds about 1 to 2 ms to a frame at 1656 × 1035 (from 8.0–9.5 ms to 9.1–10.6 ms, on a busy machine). Lighting a stretch of forest costs up to about 5% more now that lights have colours, and a village costs about one and a half times as much as a stretch of forest. A village draws fewer triangles than the forest (about 2.5 million against 3.2 million) in a similar number of draw calls. The table needs repeating on an idle machine.
-
-- **Wind.** Swaying everything adds about 0.1 ms to a frame of about 6 ms at 1656 × 1626, timed in turn with the version before it.
-- **Walking.** Over 40 s at 1600 × 900 and twice the usual speed, with sections baking along the way, no frame in 2,400 took longer than 20 ms. This still held with the wind and the sound on. Since the latest work on the boughs and the deeper forest, four of eight walks of 1,000 to 1,500 frames had no slow frame, two had 1 and 8, and two had 95 and 151, one of those while other captures ran. The GPU was shared with other work throughout, and none of the seven walks of the version before showed any, so this needs repeating on an idle machine.
-- **High refresh rates.** At 3024 × 1964 a frame takes longer than the 8.3 ms that 120 Hz allows, so expect 60 Hz there. The walk has not been timed on a 120 Hz display since these changes.
+- **One frame** of forest at 3200 × 1800 takes the GPU about 14.7 ms, down from 16.6 ms. Timings drift by up to a fifth as the machine warms up or does other work.
+- **A change of resolution** can hold up a frame by 30 to 200 ms at the largest sizes.
+- **High refresh rates.** At 3024 × 1964 a frame takes longer than the 8.3 ms that 120 Hz allows, so expect 60 Hz there. The walk has not been timed on a 120 Hz display.
 
 ## Wildlife
 
@@ -262,7 +270,8 @@ How they are made:
 | Path | Contents |
 | --- | --- |
 | `index.html` | The page, the title and the import map |
-| `src/main.js` | Renderer, camera rig, start-up, main loop, adaptive resolution |
+| `src/main.js` | Renderer, camera rig, start-up, main loop |
+| `src/pace.js` | Finds the resolution that keeps the walk smooth |
 | `src/track.js` | Centreline, section plan, style blending, ground height, rebasing |
 | `src/gi.js` | The GPU path tracer and bake queue |
 | `src/shade.js` | Baked shadows of real shapes, from the moon, the sky and the lamps |

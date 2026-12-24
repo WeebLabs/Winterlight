@@ -105,6 +105,10 @@ export function depthTarget(w, h, compare) {
   return t;
 }
 
+// What stands in for a section's moon map until it is baked: a shadow sampler with no real depth map
+// bound to it makes the driver refuse the whole draw.
+export const NO_MOON = depthTarget(1, 1, true);
+
 export class ShadeBaker {
   constructor(renderer, needle) {
     this.renderer = renderer;
@@ -117,6 +121,9 @@ export class ShadeBaker {
     this.mHit = raw(HIT_VERT, HIT_FRAG, { uL: this.uL, tDepth: { value: null }, uScale: { value: new THREE.Vector2(1, 1) }, uAdd: { value: new THREE.Vector4() }, uLamp: { value: new THREE.Vector4() }, uS0: { value: 0 }, uLen: { value: 1 } }, add);
     this.mEnd = raw(FULL_VERT, END_FRAG, { tSum: { value: null } });
     this.depth = null;
+    renderer.setRenderTarget(NO_MOON);
+    renderer.clear();
+    renderer.setRenderTarget(null);
     const tri = new THREE.BufferGeometry();
     tri.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
     this.quad = new THREE.Scene();

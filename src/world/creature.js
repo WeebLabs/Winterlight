@@ -46,7 +46,8 @@ export class Puppet {
     this.scl = this.at.map(() => one.clone());
     this.bones = this.at.map(() => { const b = new THREE.Bone(); b.matrixAutoUpdate = false; return b; });
     this.skeleton = new THREE.Skeleton(this.bones, this.bones.map(() => I4));
-    const mk = (geo, m) => { const s = new THREE.SkinnedMesh(geo, m); s.bind(this.skeleton, I4); s.frustumCulled = false; s.matrixAutoUpdate = false; return s; };
+    // (three would work the sphere out from every hair the first time it draws one, which takes a whole frame)
+    const mk = (geo, m) => { const s = new THREE.SkinnedMesh(geo, m); s.bind(this.skeleton, I4); s.frustumCulled = false; s.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6); s.matrixAutoUpdate = false; return s; };
     const own = new THREE.BufferGeometry();     // its own draw range, on shared buffers
     for (const k in body.full.attributes) own.setAttribute(k, body.full.attributes[k]);
     own.setIndex(body.full.index);

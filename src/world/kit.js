@@ -366,12 +366,14 @@ ${GLITTER_GLSL}`)
     // needle card
     diffuseColor.a = tTx.a * (1.0 + 0.3 * tLod);
     vec3 nc = diffuseColor.rgb * mix(0.4, 2.1, tTx.r);
+    if (diffuseColor.a > 0.5) {   // the rest is cut away
     // snow lies on top: seen from below, a spray is dark, with only a little showing through
     float tTop = smoothstep(-0.25, 0.2, dot(normalize(vNormal), normalize(vViewPosition)));
     // frost: whole sprays are rimed in patches, on top of the lumps drawn in the texture
     float tP = smoothstep(0.34, 0.72, tnNoise(vTP * 2.3) * 0.6 + tnNoise(vTP * 9.0) * 0.4);
     float tFr = clamp(tTx.g * (0.8 + 0.4 * tP) * mix(0.5, 1.0, tTop) + (0.16 + 0.44 * tP) * smoothstep(0.3, 0.95, tTx.r), 0.0, 1.0);
     diffuseColor.rgb = mix(nc, ${v3(COLORS.snow)}, clamp(tFr * vFol.x, 0.0, 1.0));
+    }
   } else if (vFol.y > 0.9 && vFol.y < 0.98) {
     // sawn or hewn timber, its grain running along the first texture coordinate (in metres)
     float tG = tnNoise(vec3(vTUv.x * 1.7, vTUv.y * 34.0, 3.0)) * 0.6 + tnNoise(vec3(vTUv.x * 6.0, vTUv.y * 90.0, 7.0)) * 0.4;
@@ -394,7 +396,7 @@ ${GLITTER_GLSL}`)
     tH = tK * (tB * 0.010 * tS + tA * 0.02);
   } else if (vFol.y < 0.9) {
     // the dark core: it breaks up toward its rim, or it would show as a slab between the boughs
-    diffuseColor.a = 1.0 - smoothstep(0.62, 0.78, vFol.x + (tnNoise(vTP * 6.0) * 0.6 + tnNoise(vTP * 17.0) * 0.4 - 0.5) * 0.9);
+    diffuseColor.a = vFol.x < 0.17 ? 1.0 : 1.0 - smoothstep(0.62, 0.78, vFol.x + (tnNoise(vTP * 6.0) * 0.6 + tnNoise(vTP * 17.0) * 0.4 - 0.5) * 0.9);
   } else if (vFol.y > 1.5) {
     // snow
     float crest = clamp(vFol.y - 2.0, 0.0, 1.0);
@@ -404,7 +406,7 @@ ${GLITTER_GLSL}`)
       // come through where it is thin. Folded noise has just that shape.
       float tS = 1.0 - smoothstep(0.02, 0.09, tFw);
       float b1 = abs(2.0 * tnNoise(vTP * 3.6) - 1.0), b2 = abs(2.0 * tnNoise(vTP * 9.0 + 7.0) - 1.0);
-      float tF = mix(tnNoise(vTP * 30.0), 0.5, 1.0 - tS), r = length(vTUv);
+      float tF = tS > 0.0 ? mix(tnNoise(vTP * 30.0), 0.5, 1.0 - tS) : 0.5, r = length(vTUv);
       float puff = b1 * 0.62 + b2 * 0.38;
       crest = (1.0 - r * r) * 0.95 + ((puff - 0.25) * 1.5 + (tF - 0.5) * 0.42) * smoothstep(0.05, 0.75, r);
       // seen edge on, a lump ends in the straight sides of its triangles: the same pads wear them away
@@ -419,7 +421,7 @@ ${GLITTER_GLSL}`)
       tH = (sqrt(clamp(crest, 0.0, 1.0)) * 0.050 + b1 * 0.055 + b2 * 0.022 + tF * 0.006) * tS;
     } else {
       float tC = tnNoise(vTP * 3.2) * 0.65 + tnNoise(vTP * 7.5) * 0.35;
-      float tFine = mix(tnNoise(vTP * 26.0), 0.5, smoothstep(0.012, 0.04, tFw));
+      float tFine = tFw < 0.04 ? mix(tnNoise(vTP * 26.0), 0.5, smoothstep(0.012, 0.04, tFw)) : 0.5;
       float tClump = smoothstep(0.30, 0.74, tC + (crest - 0.34) * 1.5 + (tFine - 0.5) * 0.4);
       diffuseColor.rgb *= 0.72 + 0.28 * tClump;   // a little grey toward the edge, where it thins
       // its rim is a little uneven, and its inside, seen from below, is left out, or it would show
@@ -430,7 +432,7 @@ ${GLITTER_GLSL}`)
     }
   } else if (vFol.y > 1.09 && vFol.y < 1.15) {
     // stone: mottled, with frost in its hollows
-    float tM = tnNoise(vTP * 5.0) * 0.6 + tnNoise(vTP * 17.0) * 0.4, tFine = mix(tnNoise(vTP * 60.0), 0.5, smoothstep(0.006, 0.02, tFw));
+    float tM = tnNoise(vTP * 5.0) * 0.6 + tnNoise(vTP * 17.0) * 0.4, tFine = tFw < 0.02 ? mix(tnNoise(vTP * 60.0), 0.5, smoothstep(0.006, 0.02, tFw)) : 0.5;
     diffuseColor.rgb *= 0.6 + 0.7 * tM + 0.35 * (tFine - 0.5);
     diffuseColor.rgb = mix(diffuseColor.rgb, ${v3(COLORS.snow)}, 0.38 * smoothstep(0.52, 0.72, tM + (tFine - 0.5) * 0.4) * (0.35 + 0.65 * max(tUp, 0.0)));
     tH = (tM * 0.05 + tFine * 0.008) * (1.0 - smoothstep(0.02, 0.08, tFw));
@@ -645,6 +647,15 @@ vec2 lines(float s) {
   return w + vec2(-0.40 + 0.13 * sin(s * TK * 45.0 + 2.0) + 0.05 * sin(s * TK * 151.0), 0.38 + 0.15 * sin(s * TK * 37.0 + 4.0) + 0.05 * sin(s * TK * 173.0 + 1.0));
 }
 float gPrint, gCrumb;
+// What changes only slowly along the trail, worked out once for the three heights a slope needs:
+// the two lines, how much of a sled's track there is, and the child's line and how much of it.
+vec2 gLn; float gRuns, gKid, gKidL;
+void trailSlow(float s) {
+  gLn = lines(s);
+  gRuns = smoothstep(0.50, 0.66, pNoise(vec2(s / 25.6, 0.5), vec2(160.0, 64.0), 31.0));
+  gKid = smoothstep(0.45, 0.6, pNoise(vec2(s / 32.0, 4.5), vec2(128.0, 64.0), 33.0));
+  gKidL = 0.62 * sin(s * TK * 211.0) * (0.6 + 0.4 * sin(s * TK * 83.0));
+}
 // One walker's prints along the trail: a step every 'stride' m (which divides 4096), feet 'gait' m
 // either side of the line 'line', heading +s (dir 1) or -s (dir -1). Pits go into pit, the snow
 // pushed up around them into rim, and how much of a print covers the point into mark. A print is
@@ -652,6 +663,7 @@ float gPrint, gCrumb;
 // through the snow, and a little snow kicked out in front.
 void walker(vec2 t, float line, float stride, float N, float dir, float gait, float depth, float soft, float seed,
             inout float pit, inout float rim, inout float mark) {
+  if (abs(t.y - line) > gait + 0.42) return;   // too far to the side for any part of a print
   float i0 = floor(uGILmS0 / stride), st = (gTS + (uGILmS0 - i0 * stride)) / stride;   // see sNoise
   float i = i0 + floor(st), f = fract(st);
   float side = mod(i, 2.0) < 1.0 ? -1.0 : 1.0;
@@ -680,12 +692,13 @@ void walker(vec2 t, float line, float stride, float N, float dir, float gait, fl
 float trailHeight(vec2 t, float fw, float ed) {
   float s = t.x, l = t.y;
   gPrint = 0.0;
+  if (ed > 0.72) return 0.0;   // clear of the edge and its crumbs
   float n1 = sNoise(l, vec2(0.16), 41.0), n2 = sNoise(l, vec2(0.04), 43.0);
   gCrumb = (n2 - 0.5) * 0.03 + (n1 - 0.5) * 0.02;   // crumbled edges of prints
   float e = ed + (n1 - 0.5) * 0.22 + (n2 - 0.5) * 0.06;
   float worn = 1.0 - smoothstep(-0.16, 0.06, e), rim = exp(-(e - 0.04) * (e - 0.04) / 0.035);
   float h = 0.0;
-  vec2 ln = lines(s);
+  vec2 ln = gLn;
   float f1 = 1.0 - smoothstep(0.07, 0.22, fw), pf = 1.0 - smoothstep(0.02, 0.075, fw), path = 0.0;
   if (worn > 0.0) {
     // the beaten paths, wider and deeper in some places than in others
@@ -706,20 +719,20 @@ float trailHeight(vec2 t, float fw, float ed) {
     gPrint = max(d1, d2) * 0.35 * f1;
   }
   // a sled pulled down the middle: two narrow runners, half filled in places
-  float c = abs(l - 0.5 * (ln.x + ln.y) - 0.10 * sin(s * TK * 61.0)) - 0.24;
-  float runs = smoothstep(0.50, 0.66, pNoise(vec2(s / 25.6, 0.5), vec2(160.0, 64.0), 31.0)) * (0.55 + 0.6 * n1);
-  float runW = max(0.022, fw * 0.6), runF = 1.0 - smoothstep(0.03, 0.10, fw);
-  h += (-exp(-c * c / (runW * runW)) * 0.015 + exp(-pow((abs(c) - 0.045) / 0.02, 2.0)) * 0.004) * runs * runF;
+  if (gRuns > 0.0 && worn > 0.0 && fw < 0.10) {
+    float c = abs(l - 0.5 * (ln.x + ln.y) - 0.10 * sin(s * TK * 61.0)) - 0.24;
+    float runW = max(0.022, fw * 0.6), runF = 1.0 - smoothstep(0.03, 0.10, fw);
+    h += (-exp(-c * c / (runW * runW)) * 0.015 + exp(-pow((abs(c) - 0.045) / 0.02, 2.0)) * 0.004) * gRuns * (0.55 + 0.6 * n1) * runF;
+  }
   // the fresh prints of five walkers: two and two in each other's steps, and one alone
   float pit = 0.0, prim = 0.0, mark = 0.0;
-  if (pf > 0.0) {
+  if (pf > 0.0 && worn > 0.0) {
     walker(t, ln.x, 0.64, 6400.0, 1.0, 0.085, 0.040, 0.016, 3.0, pit, prim, mark);
     walker(t, ln.x + 0.05, 0.8, 5120.0, 1.0, 0.075, 0.030, 0.026, 5.0, pit, prim, mark);
     walker(t, ln.y, 0.64, 6400.0, -1.0, 0.09, 0.034, 0.018, 9.0, pit, prim, mark);
     walker(t, ln.y - 0.04, 0.512, 8000.0, -1.0, 0.065, 0.024, 0.030, 13.0, pit, prim, mark);
     // a child, wandering from one side to the other, in some stretches
-    float kid = smoothstep(0.45, 0.6, pNoise(vec2(s / 32.0, 4.5), vec2(128.0, 64.0), 33.0));
-    if (kid > 0.0) walker(t, 0.62 * sin(s * TK * 211.0) * (0.6 + 0.4 * sin(s * TK * 83.0)), 0.4, 10240.0, 1.0, 0.06, 0.020 * kid, 0.018, 17.0, pit, prim, mark);
+    if (gKid > 0.0) walker(t, gKidL, 0.4, 10240.0, 1.0, 0.06, 0.020 * gKid, 0.018, 17.0, pit, prim, mark);
     h = mix(h, h * 0.45, min(mark, 1.0) * pf) + (pit + prim * (1.0 - min(mark, 1.0))) * pf;
     gPrint = max(gPrint, mark * pf);
   }
@@ -788,6 +801,7 @@ float windHeight(vec2 x, float fw, float trail, float bend) {
   float gCav = 0.0;
   if (vEdge < 0.7 && gFw < 0.35) {
     float e = max(gFw * 0.7, 0.004);
+    trailSlow(vTrail.x);
     gTS = vTrailS + e;
     float hs = trailHeight(vTrail + vec2(e, 0.0), gFw, vEdge);
     gTS = vTrailS;

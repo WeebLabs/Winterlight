@@ -9,7 +9,7 @@ import { FAR_FADE, LOD_XF } from '../world/trees.js';
   ground, its trees and decorations, and the light sources they register. Its group sits at the
   centreline point at s0, so its geometry keeps small coordinates.
 
-  Subclasses implement build(). Everything a section needs about the path, the ground and the
+  Subclasses implement *build(). Everything a section needs about the path, the ground and the
   blended style comes from the track, so a new kind of section (a village, a frozen lake, a
   clearing) only decides what to put in its stretch.
 */
@@ -47,7 +47,7 @@ export class Section {
     this.ox = c.x;
     this.oz = c.z;
     this.group = new THREE.Group();
-    this.group.visible = false;   // shown once its lighting is baked
+    this.group.visible = false;   // see Track.show
     this.updaters = [];           // per-frame callbacks (t, camera)
     this.items = [];              // its trees, which neighbouring sections' bakes also trace
     this.piles = [];              // things standing in the snow, which it drifts around (see driftAround)
@@ -62,11 +62,8 @@ export class Section {
     this.mats = this.kit.sectionMaterials(this.gi);
   }
 
-  onBaked() {
-    this.group.visible = true;
-  }
 
-  build() {}
+  *build() {}                   // in steps, like groundSteps: each yield leaves the rest for a later frame
 
   place() {
     const sh = this.track.shift;
@@ -126,8 +123,8 @@ export class Section {
       if (i % 20 === 0) yield;
       this.driftAround(this.piles[i], G, E, ns, nl);
     }
-    yield;
     for (let i = 0; i <= ns; i++) {
+      if (i % 60 === 0) yield;
       for (let j = 0; j < nl; j++) {
         const g = ((i + 1) * nl + j) * 3, k = (i * nl + j) * 3; pos[k + 1] = G[g + 1];
         const a = g + nl * 3, b = g - nl * 3;
@@ -142,6 +139,7 @@ export class Section {
     const idx = new Uint32Array(ns * (nl - 1) * 6);
     let o = 0;
     for (let i = 0; i < ns; i++) {
+      if (i % 60 === 59) yield;
       for (let j = 0; j < nl - 1; j++) {
         const A = i * nl + j, B = (i + 1) * nl + j, C = i * nl + j + 1, D = (i + 1) * nl + j + 1;
         // split each cell along its flatter diagonal, so crests that cross the grid stay clean
@@ -162,11 +160,11 @@ export class Section {
     geo.setAttribute('aEdge', new THREE.BufferAttribute(edge, 2));
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
     geo.computeBoundingSphere();
-    const mesh = new THREE.Mesh(geo, this.mats.ground);
+    const mesh = this.snowMesh(geo);
     this.groundMesh = mesh;
     this.group.add(mesh);
     yield;
-    this.scatterClods(G, nl);
+    yield* this.scatterClods(G, nl);
     yield;
     yield* this.bankTrunks({ pos, nor, col, edge }, ns, nl, sOff);
   }
@@ -247,7 +245,15 @@ export class Section {
     for (const [name, a, n] of [['position', pos, 3], ['normal', nor, 3], ['color', col, 3], ['aTrail', trl, 2], ['aEdge', edge, 2]]) geo.setAttribute(name, new THREE.Float32BufferAttribute(a, n));
     geo.setIndex(idx);
     geo.computeBoundingSphere();
-    this.group.add(new THREE.Mesh(geo, this.mats.ground));
+    this.group.add(this.snowMesh(geo));
+  }
+
+  // The ground is drawn after all that stands on it: its shader is the dearest, and need not run
+  // for the snow behind a tree or a house.
+  snowMesh(geo) {
+    const m = new THREE.Mesh(geo, this.mats.ground);
+    m.renderOrder = 0.9;
+    return m;
   }
 
   // How snow gathers around something standing in it, added to the grid of heights G.
@@ -349,11 +355,12 @@ export class Section {
   // Broken lumps of snow lying along the edges of the trail, a few on its floor and a few
   // thrown clear, half sunk where they landed. They are one mesh in the ground's own material,
   // so they take exactly the light of the snow they lie on.
-  scatterClods(G, nl, seed = this.track.seed) {
+  *scatterClods(G, nl, seed = this.track.seed) {
     const T = this.track, F = this.kit.flora.clod, e = new THREE.Euler(), v = new THREE.Vector3(), n = new THREE.Vector3(), c = {};
     const pos = [], nor = [], col = [], trl = [], edge = [], idx = [], sOff = Math.floor(this.s0 / 4096) * 4096;
     const n0 = Math.round(this.s0 * 8), n1 = Math.round(this.s1 * 8);
     for (let i = n0; i < n1; i++) {
+      if (i % 150 === 0) yield;
       const h = (k) => hash2(i, k, seed + 97);
       const left = h(0) < 0.5, side = left ? 1 : -1, s = (i + h(1)) / 8;
       // thick in some stretches and absent in others, like the heaps they broke from
@@ -393,7 +400,7 @@ export class Section {
     geo.setAttribute('aEdge', new THREE.Float32BufferAttribute(edge, 2));
     geo.setIndex(idx);
     geo.computeBoundingSphere();
-    this.group.add(new THREE.Mesh(geo, this.mats.ground));
+    this.group.add(this.snowMesh(geo));
   }
 
   /* ---- trees ---- */
@@ -639,9 +646,11 @@ export class Section {
         it.c.y += it.H * 0.5;
         it.rad = it.H * 0.6;
       }
-      this.treeSets.push({ list, lods: it0.v.geos.map(mk) });
+      const lods = it0.v.geos.map(mk);
+      this.treeSets.push({ list, lods, was: lods.map(() => []), new: lods.map(() => Infinity) });
     }
     this.lodT = -1;
+    this.sorted = 0;
     this.updaters.push((t, cam) => this.cullTrees(t, cam));
   }
 
@@ -652,23 +661,39 @@ export class Section {
   // steady (0), coming in (1) or going out (2).
   cullTrees(_t, cam) {
     const t = performance.now() / 1000;   // wall time, so it keeps up while the walk is paused
-    if (t - this.lodT < LOD_EVERY) return;
+    if (t - this.lodT < LOD_EVERY || !this.group.visible) return;
     this.lodT = t;
+    // the sections take turns, rather than all at once in one frame
+    if (!this.sorted++) this.lodT -= LOD_EVERY * ((this.s0 * 0.0137) % 1);
     const now = this.kit.U.uLodNow.value;
     cam.updateMatrixWorld();
     pv.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
     frustum.setFromProjectionMatrix(pv);
     cp.copy(cam.position).sub(this.group.position);
     const gp = this.group.position;
+    // the rest of what stands in the snow dissolves at the same distance as the trees; what is
+    // wholly beyond it need not be drawn
+    if (!this.rest) {
+      const M = this.mats, trees = new Set(this.treeSets.flatMap((set) => set.lods));
+      this.rest = this.group.children.filter((m) => m.isInstancedMesh && !trees.has(m) && [M.flora, M.tree, M.treeLit].includes(m.material));
+      for (const m of this.rest) if (!m.boundingSphere) m.computeBoundingSphere();
+    }
+    for (const m of this.rest) m.visible = m.boundingSphere.center.distanceTo(cp) - m.boundingSphere.radius < LOD_FAR;
     for (const set of this.treeSets) {
-      const n = set.lods.map(() => 0);
+      const n = set.lods.map(() => 0), near = set.lods.map(() => LOD_FAR);
+      // only what has changed since the last sort is sent to the graphics card
       const put = (it, l, mode) => {
-        const m = set.lods[l], i = n[l]++;
+        const m = set.lods[l], i = n[l]++, was = (set.was[l][i] ??= {});
+        near[l] = Math.min(near[l], it.d);
+        const t0 = mode ? it.t0 : 0;
+        if (was.it === it && was.mode === mode && was.t0 === t0) return;
+        was.it = it; was.mode = mode; was.t0 = t0;
         m.setMatrixAt(i, it.m);
-        m.setColorAt(i, cc.setRGB(it.shade, it.t0, mode));
+        m.setColorAt(i, cc.setRGB(it.shade, t0, mode));
+        set.new[l] = Math.min(set.new[l], i);
       };
       for (const it of set.list) {
-        const d = it.c.distanceTo(cp);
+        const d = it.d = it.c.distanceTo(cp);
         sph.center.copy(it.c).add(gp);
         sph.radius = it.rad + 1.5 + d * 0.06;   // slack for the view turning between updates
         // left out beyond LOD_FAR, where it has dissolved (the shader measures to the crown
@@ -691,7 +716,11 @@ export class Section {
       set.lods.forEach((m, l) => {
         m.count = n[l];
         m.visible = n[l] > 0;
-        if (n[l]) { m.instanceMatrix.needsUpdate = true; m.instanceColor.needsUpdate = true; }
+        m.renderOrder = 0.1 + near[l] / 1000;   // nearest first, so that they hide the rest before it is shaded
+        const from = set.new[l];
+        if (from >= n[l]) return;
+        set.new[l] = Infinity;
+        for (const [a, k] of [[m.instanceMatrix, 16], [m.instanceColor, 3]]) { a.addUpdateRange(from * k, (n[l] - from) * k); a.needsUpdate = true; }
       });
     }
   }

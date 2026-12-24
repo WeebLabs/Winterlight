@@ -61,7 +61,6 @@ export function makeSky() {
     uniforms,
     side: THREE.BackSide,
     depthWrite: false,
-    depthTest: false,
     vertexShader: /* glsl */ `
       varying vec3 vDir;
       void main() {
@@ -181,7 +180,7 @@ export function makeSky() {
       }`,
   });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(450, 48, 24), mat);
-  mesh.renderOrder = -10;
+  mesh.renderOrder = 0.95;   // after all that hides it
   mesh.frustumCulled = false;
   mesh.userData.uniforms = uniforms;
 

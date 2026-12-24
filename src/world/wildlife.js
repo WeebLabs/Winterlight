@@ -28,6 +28,7 @@ const SHADOW = 1024;           // texels across the shadow map
 const STEPS = 640;             // footprints kept
 const LINE = 2.2;   // how far beyond the verge deer keep (m)
 const BAG = ['deer', 'fox', 'deer', 'hare', 'fox'];
+const AT_ONCE = { deer: 3 };   // how many of a kind are ever met together, if more than one
 const HOOTS = [[0.05, 0.24], [0.52, 0.13], [0.74, 0.14], [1.28, 0.42], [2.05, 0.46]];   // when in the call, and for how long (see owl in voices.js)
 const REACH = { deer: 1.25, stag: 1.5, fox: 0.75, hare: 0.4, owl: 0.8 };
 const PRINT = { deer: [0, 0.17], stag: [0, 0.20], fox: [1, 0.13], hare: [2, 0.15] };   // shape and size (m) of a footprint
@@ -58,8 +59,10 @@ export class Wildlife {
   }
   // everything that needs its shader compiled at start-up
   warm() {
-    const g = new THREE.BufferGeometry(), a = (name, size, T = Float32Array) => g.setAttribute(name, new THREE.BufferAttribute(new T(size * 3), size));
-    a('position', 3); a('normal', 3); a('color', 4); a('skinIndex', 4, Uint8Array); a('skinWeight', 4); a('aComb', 4); a('aCoat', 2);
+    // the same kinds of numbers as in a real body (see beast.js): the graphics card's own form of a
+    // shader depends on them too
+    const g = new THREE.BufferGeometry(), a = (name, size, T = Float32Array, norm = false) => g.setAttribute(name, new THREE.BufferAttribute(new T(size * 3), size, norm));
+    a('position', 3); a('normal', 3); a('color', 4, Uint8Array, true); a('skinIndex', 4, Uint8Array); a('skinWeight', 4, Uint8Array, true); a('aComb', 4, Int8Array, true); a('aCoat', 2);
     const sk = new THREE.Skeleton([new THREE.Bone()]);
     const mk = (mat) => { const m = new THREE.SkinnedMesh(g, mat); m.bind(sk, new THREE.Matrix4()); m.frustumCulled = false; return m; };
     this.casters.add(this.warmCaster = mk(this.shadeMat));
@@ -69,6 +72,7 @@ export class Wildlife {
     renderer.setRenderTarget(this.rt);
     await renderer.compileAsync(this.casters, this.cam);
     renderer.setRenderTarget(null);
+    this.toMap(renderer);
     this.casters.remove(this.warmCaster);
   }
 
@@ -77,15 +81,25 @@ export class Wildlife {
     for (const [name, def] of [['fox', KINDS.fox()], ['deer', KINDS.deer()], ['owl', KINDS.owl()], ['hare', KINDS.hare()], ['stag', KINDS.deer(true)]]) {
       const body = yield* buildBody(def);
       this.kinds[name] = { name, def, body, idle: [] };
-      // drawn once with nothing in it, so that it reaches the graphics card now and not when it is first met
-      const p = this.fresh = this.take(name);
-      this.give(p);
-      p.mesh.geometry.setDrawRange(0, 0);
-      p.mesh.visible = true;
-      yield;
+      // Each is drawn once, out of sight, and so is its shadow, or the graphics card would first
+      // have to get ready for them in the very frame in which one is met.
+      const all = [];
+      for (let i = 0; i < (AT_ONCE[name] ?? 1); i++) {
+        const p = this.take(name);
+        all.push(p);
+        yield;
+        p.commit();
+        p.mat.userData.own.uFade.value = 0;   // every pixel of it is dropped
+        p.mesh.geometry.setDrawRange(0, 3);
+        p.mesh.visible = true;
+        this.fresh = p;
+        yield 'draw';
+      }
+      for (const p of all) this.give(p);
     }
   }
-  finish() { while (this.building && !this.building.next().done); this.building = null; }
+  finish() { while (this.building && !this.building.next().done) this.unfresh(); this.unfresh(); this.building = null; }
+  unfresh() { if (this.fresh) { this.fresh.mesh.visible = this.fresh.shade.visible = false; this.fresh = null; } }
   take(name, size = 1) {
     const k = this.kinds[name];
     let p = k.idle.pop();
@@ -157,7 +171,7 @@ export class Wildlife {
     for (let k = 0; k < (line ? 150 : 70); k++) {
       const at = s + (r() * 2 - 1) * ahead, side = r() < 0.5 ? -1 : 1, lat = side * (T.clearAt(at) + near + (far - near) * r());
       let c = 1.6 * this.cost(obs, at, lat, wide, 2.5) + 0.12 * Math.abs(lat);
-      if (c > 30) continue;
+      if (c > 30 || c - (line ? 10 : 3.5) >= low) continue;   // it cannot come out the best
       if (line) {
         const trees = obs.filter((o) => o.tree && (o.lat - lat) * side > -1.5 && Math.hypot(o.s - at, o.lat - lat) < 6).length;
         if (!trees) continue;
@@ -165,6 +179,7 @@ export class Wildlife {
         // not with its head in the boughs
         for (const o of obs) if (o.tree && Math.hypot(o.s - at, o.lat - lat) < o.soft + 1.3) c += 5;
       }
+      if (c - (line ? 6 : 3.5) >= low) continue;
       // what hides it from a walker this far back
       for (const back of line ? [27, 23, 19, 16] : [28, 20, 14, 9]) for (const o of obs) {
         const f = (o.s - at) / back + 1;
@@ -525,10 +540,14 @@ export class Wildlife {
 
   /* ---- once a frame. pace is how fast the walker goes (m/s) ---- */
   update(dt, camS, camera, pace) {
-    if (this.fresh) { this.fresh.mesh.visible = false; this.fresh = null; }
+    this.unfresh();
     if (this.building) {
       const t0 = performance.now();
-      while (this.building && performance.now() - t0 < SLICE) if (this.building.next().done) this.building = null;
+      while (this.building && performance.now() - t0 < SLICE) {
+        const k = this.building.next();
+        if (k.done) this.building = null;
+        if (k.value === 'draw') break;
+      }
     }
     const T = this.track, sh = T.shift, U = this.kit.U;
     this.camS = camS; this.dt = Math.min(dt, 0.05); this.pace = pace;
@@ -605,7 +624,15 @@ export class Wildlife {
     const U = this.kit.U;
     let list = this.out.filter((p) => p.kind !== 'owl' && p.mesh.visible && p.far < 45);
     if (!list.length) list = this.out.filter((p) => p.mesh.visible && p.far < 30);
-    if (!list.length) { U.uBeastOn.value = 0; return; }
+    if (!list.length) {
+      U.uBeastOn.value = 0;
+      if (this.fresh) {
+        this.fresh.shade.visible = true;
+        this.toMap(renderer);
+        this.fresh.shade.visible = false;
+      }
+      return;
+    }
     for (const p of this.out) p.shade.visible = list.includes(p);
     const c = this.cam, sh = this.track.shift;
     let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, z0 = 1e9, z1 = -1e9;
@@ -620,10 +647,13 @@ export class Wildlife {
     c.updateProjectionMatrix();
     U.uBeastM.value.multiplyMatrices(c.projectionMatrix, m4);
     U.uBeastOn.value = Math.min(1, ...list.map((p) => p.fade));
+    this.toMap(renderer);
+  }
+  toMap(renderer) {
     const was = renderer.getRenderTarget();
     renderer.setRenderTarget(this.rt);
     renderer.clear();
-    renderer.render(this.casters, c);
+    renderer.render(this.casters, this.cam);
     renderer.setRenderTarget(was);
   }
 

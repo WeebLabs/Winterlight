@@ -6,10 +6,12 @@ import { Snowfall, Powder } from './world/snowfall.js';
 import { Wind } from './world/wind.js';
 import { Wildlife } from './world/wildlife.js';
 import { Sound } from './sound.js';
+import { TIES } from './world/decor.js';
 import { Track } from './track.js';
 import { GIBaker, makeGIState } from './gi.js';
 import { makePost } from './post.js';
 import { Settings } from './settings.js';
+import { Pace } from './pace.js';
 import { damp } from './util.js';
 import { COLORS, FOG_DENSITY, SPEED, EYE } from './config.js';
 
@@ -90,11 +92,12 @@ const post = makePost(renderer, scene, camera, kit, track);
 
 /* ---------------- size and adaptive resolution ---------------- */
 const DPR = Math.min(window.devicePixelRatio || 1, 2);
-let scale = 1;
-const SCALE_MIN = 0.5;
+const pace = new Pace({ still: opts.freeze });
 const tmpV = new THREE.Vector2();
 function resize() {
-  const w = window.innerWidth, h = window.innerHeight, pr = DPR * scale;
+  const w = window.innerWidth, h = window.innerHeight;
+  pace.size(w * DPR, h * DPR);
+  const pr = DPR * pace.scale;
   renderer.setPixelRatio(pr);
   renderer.setSize(w, h, false);
   post.setSize(w, h, pr);
@@ -108,23 +111,6 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 resize();
-
-let fixed = false;                   // the resolution was chosen in the settings
-let perfAcc = 0, perfN = 0, lastDrop = -1e9, lastChange = -1e9;
-function adapt(raw, clock) {
-  if (fixed || raw > 0.25) return;   // or a tab switch, or a hitch
-  perfAcc += raw; perfN++;
-  if (perfN < 90) return;
-  const avg = (perfAcc / perfN) * 1000;
-  perfAcc = 0; perfN = 0;
-  if (avg > 24 && scale > SCALE_MIN) {
-    scale = Math.max(SCALE_MIN, scale - (avg > 40 ? 0.15 : 0.08));
-    lastDrop = lastChange = clock; resize();
-  } else if (avg < 17.2 && scale < 1 && clock - lastDrop > 30 && clock - lastChange > 8) {
-    scale = Math.min(1, scale + 0.05);
-    lastChange = clock; resize();
-  }
-}
 
 /* ---------------- gaze: the view turns gently toward the pointer ---------------- */
 const gaze = { x: 0, y: 0, tx: 0, ty: 0 };
@@ -182,9 +168,7 @@ const settings = new Settings({
       else if (name === 'wild') wildlife.amount = v;
       else if (name === 'wind') wind.calm = calm * v;
       else if (name === 'sharp') {
-        fixed = v !== 'auto';
-        scale = fixed ? +v : 1;
-        perfAcc = perfN = 0;
+        pace.fix(v === 'auto' ? null : +v);
         resize();
       }
     },
@@ -294,13 +278,21 @@ function warmupGroup() {
   g.add(new THREE.Mesh(kit.flora.lantern[0].glass, kit.glassMat));
   const cone = kit.coneGeo.clone();
   cone.setAttribute('aHang', new THREE.InstancedBufferAttribute(new Float32Array(4), 4));
-  g.add(inst(kit.things.ice[0].glass, kit.glassMat), inst(kit.things.cabin.glass, kit.windowMat), inst(cone, kit.coneMat), new THREE.Mesh(new THREE.BufferGeometry(), kit.smokeMat));
-  const empty = new THREE.BufferGeometry();
-  const ground = new THREE.Mesh(empty, mats.ground);
+  g.add(inst(kit.things.ice[0].glass, kit.glassMat), inst(kit.things.cabin.glass, kit.windowMat), inst(cone, kit.coneMat));
+  // specks with nothing to see, but with the same attributes as the real things
+  const speck = (attrs, each = {}) => {
+    const s = Object.keys(each).length ? new THREE.InstancedBufferGeometry() : new THREE.BufferGeometry();
+    for (const k in attrs) s.setAttribute(k, new THREE.BufferAttribute(new Float32Array(attrs[k] * 3), attrs[k]));
+    for (const k in each) s.setAttribute(k, new THREE.InstancedBufferAttribute(new Float32Array(each[k]), each[k]));
+    if (s.isInstancedBufferGeometry) s.instanceCount = 1;
+    return s;
+  };
+  const ties = Object.fromEntries(TIES.map((k) => [k, 4]));
   g.add(...wildlife.warm());
-  g.add(ground, new THREE.Mesh(kit.starGeo, kit.starMat), new THREE.Points(empty, kit.bulbMat),
-    new THREE.Mesh(empty, kit.hazeMat), new THREE.LineSegments(empty, kit.wireMat));
-  g.traverse((o) => { o.frustumCulled = false; });
+  g.add(new THREE.Mesh(speck({ position: 3, normal: 3, color: 3, aTrail: 2, aEdge: 2 }), mats.ground), new THREE.Mesh(kit.starGeo, kit.starMat),
+    new THREE.Points(speck({ position: 3, aColor: 3, aSize: 1, aPhase: 1, ...ties }), kit.bulbMat), new THREE.LineSegments(speck({ position: 3, ...ties }), kit.wireMat),
+    new THREE.Mesh(speck({ position: 3 }, { aCenter: 3, aRadius: 1, aColor: 3 }), kit.hazeMat), new THREE.Mesh(speck({ position: 3 }, { aPuff: 4 }), kit.smokeMat));
+  g.traverse((o) => { o.frustumCulled = false; o.scale.setScalar(1e-4); });
   return g;
 }
 
@@ -309,8 +301,9 @@ let last = performance.now(), clock = 0, simT = 0, frame = 0;
 const titleBar = document.getElementById('title-bar');
 let ready = false, startT = 0;
 // the sections in view are lit and can be shown
+const IN_VIEW = 220, DUE = 200;   // baked before the walk begins if nearer than this (m); later, by the time it is this near
 function inViewBaked() {
-  return track.live.filter((s) => s.s0 < camS + 220).every((s) => s.gi.baked);
+  return track.live.filter((s) => s.s0 < camS + IN_VIEW).every((s) => s.gi.baked);
 }
 async function start() {
   startT = performance.now();
@@ -337,9 +330,13 @@ async function start() {
       post.quad.material = m;
       await renderer.compileAsync(post.quadScene, post.quadCam);
     }
+    // and draw one of each: the graphics card finishes a shader only when it is first drawn with
+    renderer.setRenderTarget(post.sceneRT);
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(null);
   } catch (e) { console.warn(e); }
   scene.remove(warm);
-  for (const sec of track.live) sec.group.visible = sec.gi.baked;
+  track.show(camS);
   post.render(0);   // compiles the small bloom and output shaders, while the canvas is still hidden
   if (q.has('diag')) diag('built and compiled in', (performance.now() - startT).toFixed(0) + ' ms');
   last = performance.now();
@@ -349,10 +346,10 @@ async function start() {
 function bakeFirst(now) {
   // a few large slices a frame: about 60 ms of GPU work on a recent laptop, so the page keeps
   // drawing and the title stays smooth (CPU time says nothing about queued GPU work)
-  for (let k = 0; k < 3 && !inViewBaked(); k++) baker.step(0, 6);
+  for (let k = 0; k < 3 && !inViewBaked(); k++) baker.step(6);
   if (!rangeDone()) rangeStep();
-  const total = track.live.filter((s) => s.s0 < camS + 220).length;
-  const done = track.live.filter((s) => s.s0 < camS + 220 && s.gi.baked).length;
+  const total = track.live.filter((s) => s.s0 < camS + IN_VIEW).length;
+  const done = track.live.filter((s) => s.s0 < camS + IN_VIEW && s.gi.baked).length;
   if (titleBar) titleBar.style.width = ((done / total) * 100).toFixed(1) + '%';
   if (!inViewBaked() || !rangeDone()) { requestAnimationFrame(bakeFirst); return; }
   if (q.has('diag')) {
@@ -380,6 +377,7 @@ function loop(now) {
   placeCamera(dt);
   track.camS = camS;
   track.update(camS);
+  track.show(camS);
   kit.U.uLodNow.value = now / 1000;
   const here = track.live.find((s) => camS < s.s1);
   wind.update(simT, track.shift, track.windAt(camS).expo);
@@ -395,7 +393,7 @@ function loop(now) {
   wildlife.shadow(renderer);
   post.render(clock);
   const job = baker.jobs[0];
-  baker.step(raw, 1, !!job && job.sec.s0 < camS + 200);
+  baker.step(1, job ? Math.max(job.sec.s0 - camS - DUE, 0) / Math.max(opts.speed * opts.pace, 0.5) : Infinity, pace.base);
 
   frame++;
   if (q.has('diag') && frame === 3) {
@@ -408,10 +406,10 @@ function loop(now) {
     canvas.classList.add('on');
     if (titleOn) setTimeout(clearTitle, 3800);
   }
-  adapt(raw, clock);
+  if (pace.frame(raw)) resize();
   requestAnimationFrame(loop);
 }
 
 // for debugging from the console
-window.__winter = { THREE, renderer, scene, camera, track, kit, post, baker, sky, snow, powder, wildlife, wind, sound, settings, placeCamera, look: opts.look, get s() { return camS; }, set s(v) { camS = v; } };
+window.__winter = { THREE, renderer, scene, camera, track, kit, post, baker, pace, sky, snow, powder, wildlife, wind, sound, settings, placeCamera, look: opts.look, get s() { return camS; }, set s(v) { camS = v; } };
 start();

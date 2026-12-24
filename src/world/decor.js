@@ -32,7 +32,7 @@ const STILL = [0, 0, 0, 0], FIXED = [STILL, STILL, STILL, STILL], DOWN = new THR
 // B on tree tb, sagging `deep` metres.
 const onTree = (p, it) => [[p.x, p.y, p.z, it.H], [it.pos.x, it.pos.y, it.pos.z, 0], STILL, STILL];
 const between = (A, ta, B, tb, t, deep) => [[A.x, A.y, A.z, ta.H], [ta.pos.x, ta.pos.y, ta.pos.z, t], [B.x, B.y, B.z, tb.H], [tb.pos.x, tb.pos.y, tb.pos.z, deep]];
-const TIES = ['aTieA', 'aFootA', 'aTieB', 'aFootB'];
+export const TIES = ['aTieA', 'aFootA', 'aTieB', 'aFootB'];
 const setTies = (geo, ties) => TIES.forEach((k, i) => geo.setAttribute(k, new THREE.Float32BufferAttribute(ties[i], 4)));
 
 const SOLID = new THREE.Color(1, 0, -1);   // the instance colour of something that does not bend (see treeShader in kit.js)

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { COLORS, HUES, MIXED, MOON_DIR } from './config.js';
-import { ShadeBaker } from './shade.js';
+import { ShadeBaker, NO_MOON } from './shade.js';
 
 /*
   Baked global illumination, path traced on the GPU, one section at a time.
@@ -43,6 +43,9 @@ const PASSES = 3;
 // keeps the GPU busy without any one draw running long. Bulbs are sampled in BULB_SLICES of them.
 const SLICE_SPP = 2, LM_SLICES = 16, VOL_SLICES = 12, BULB_SLICES = 4;
 const SLICE_FRAGS = 90000;   // pixels per draw at speed 1
+const BULB_COST = 0.35;      // the share of that for a draw that also looks at every bulb
+const GULP = 1;              // the least work worth a slice, in units of speed x frames
+const WORK = 600, WORK_SHADE = 130, WORK_MIN = 40;   // speed x frames for a section, for its shadows, and to allow for at the end
 const MAX_EMIT = 256, STRONG = 2.5;   // most light sources in a bake, and the power that earns a bulb its own place
 export const BULB_I = 0.34;                      // intensity of one bulb, as seen by the bake
 export const SKY_L = COLORS.hemiSky.clone().multiplyScalar(0.29);   // sky radiance
@@ -441,7 +444,7 @@ export function makeGIState() {
   return {
     baked: false,
     uniforms: {
-      tGIShade: { value: lit }, tGIMoon: { value: null }, uGIMoonM: { value: new THREE.Matrix4() }, uGIShadeOn: { value: 0 },   // see shade.js
+      tGIShade: { value: lit }, tGIMoon: { value: NO_MOON.depthTexture }, uGIMoonM: { value: new THREE.Matrix4() }, uGIShadeOn: { value: 0 },   // see shade.js
       tGITop: { value: blank }, tGIV0: { value: blank }, tGIV1: { value: blank }, tGILM: { value: blank },
       uGIBox: { value: new THREE.Vector4(0, 0, 1, 1) },
       uGIDefY: { value: 0 },
@@ -463,8 +466,8 @@ export class GIBaker {
     this.renderer = renderer;
     this.shade = new ShadeBaker(renderer, needle);
     this.jobs = [];
-    this.speed = 0.3;        // work per frame, adjusted to keep frames smooth
-    this.base = 0;           // the display's usual frame interval (s)
+    this.speed = 0.3;        // work per frame
+    this.owed = 0;           // work put by for the next slice
     this.quadScene = new THREE.Scene();
     const tri = new THREE.BufferGeometry();
     tri.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
@@ -519,29 +522,27 @@ export class GIBaker {
     this.jobs.splice(i, 1);
   }
 
-  // Do a slice of baking. dt is the last frame time; boost > 1 does more (at start-up).
-  // While idle it learns the display's usual frame interval; while baking it takes only as
-  // much work as keeps frames close to that, so the walk stays smooth. `urgent` (the section
-  // is getting close and is still unlit) lifts the limit.
-  step(dt, boost = 1, urgent = false) {
-    if (!this.jobs.length) {
-      if (dt > 0 && dt < 0.1) this.base = this.base ? this.base + (dt - this.base) * 0.02 : dt;
-      return;
+  // Do a slice of baking. boost > 1 does more (at start-up). `left` is how long there is until the
+  // section must be ready (s), and `base` the display's interval. The work is spread evenly over
+  // most of that time, as hurrying only makes frames late.
+  step(boost = 1, left = Infinity, base = 1 / 60) {
+    if (!this.jobs.length) return;
+    const job = this.jobs[0];
+    if (boost === 1) {
+      const todo = Math.max(WORK_MIN, (job.work ?? WORK) - (job.did ?? 0)), frames = Math.max(1, left / Math.max(base, 1 / 60));
+      this.speed = Math.min(2, Math.max(0.12, (1.25 * todo) / frames));
     }
-    if (boost === 1 && dt > 0 && dt < 0.25) {
-      const base = this.base || 1 / 60;
-      // No faster than needed: at 0.6 a section bakes in about 5 s at 120 Hz, and it has at
-      // least 36 s before it comes into view. Pushing harder only makes frames miss.
-      const cap = urgent ? 4 : 0.6;
-      if (dt > base * 1.3) this.speed = Math.max(0.04, this.speed * 0.8);
-      else if (dt < base * 1.12) this.speed = Math.min(cap, this.speed * 1.03);
-      if (urgent) boost = Math.max(boost, 2 / this.speed);
-    }
+    // Any slice, however thin, costs about a millisecond of the graphics card's time to set up. So
+    // it is done a gulp at a time, every few frames, and the frames between make up for it.
+    this.owed += this.speed * boost;
+    if (this.owed < GULP) return;
+    const work = this.owed;
+    this.owed = 0;
+    job.did = (job.did ?? 0) + work;
     const r = this.renderer;
     const saved = { target: r.getRenderTarget(), autoClear: r.autoClear, color: r.getClearColor(new THREE.Color()), alpha: r.getClearAlpha() };
     r.autoClear = false;
-    const job = this.jobs[0];
-    this.advance(job, this.speed * boost);
+    this.advance(job, work);
     r.setRenderTarget(saved.target);
     r.autoClear = saved.autoClear;
     r.setClearColor(saved.color, saved.alpha);
@@ -568,6 +569,9 @@ export class GIBaker {
         job.row += rows;
         if (job.row >= job.den.height) {
           Object.assign(job, { stage: 'pass', pass: 0, part: 'lm', row: 0, slice: 0, baseSeed: job.sec.spec.seed >>> 0 });
+          // how much there is to do, in the units of `speed` (the slices with bulbs count for more)
+          const one = (t, n) => (t.width * t.height * (n - BULB_SLICES + BULB_SLICES / BULB_COST)) / SLICE_FRAGS;
+          job.work = (job.did ?? 0) + PASSES * (one(job.lm[0], LM_SLICES) + one(job.vol[0], VOL_SLICES)) + WORK_SHADE;
           this.bindPass(job);
         }
         return;
@@ -587,7 +591,7 @@ export class GIBaker {
         u.uBulbScale.value = job.slice % every === 0 ? every : 0;
         u.uSeed.value = (job.baseSeed ^ Math.imul(job.pass * 64 + job.slice + 1, 0x9e3779b1)) >>> 0;
         const bulbSlice = u.uBulbScale.value > 0;   // these also loop over every bulb: about 3x the cost
-        const rows = Math.max(4, Math.round((SLICE_FRAGS * speed * (bulbSlice ? 0.35 : 1)) / target.width));
+        const rows = Math.max(4, Math.round((SLICE_FRAGS * speed * (bulbSlice ? BULB_COST : 1)) / target.width));
         this.draw(mat, target, job.row, rows);
         job.row += rows;
         if (job.row >= target.height) {
@@ -821,7 +825,6 @@ export class GIBaker {
     job.top = null;
     this.dropTemps(job);
     g.baked = true;
-    job.sec.onBaked?.();
   }
 
   dropTemps(job) {

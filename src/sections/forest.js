@@ -15,16 +15,18 @@ import { rng, pick, TAU } from '../util.js';
   village or anything else that wants a quieter approach.
 */
 export class ForestSection extends Section {
-  build() {
+  *build() {
     const T = this.track, kit = this.kit;
     const r = rng(this.spec.seed);
     const items = this.scatterTrees();
     const decor = new Decor(this, r);
     const live = () => items.filter((it) => !it.dead);
 
+    yield;
     /* ---- a place worth stopping for ---- */
     if (this.spec.mark) addLandmark(this, decor, items, this.spec.mark, r);
 
+    yield;
     /* ---- decorated trees ---- */
     const want = [r() < 0.8, r() < 0.3];
     want.forEach((on, k) => {
@@ -51,6 +53,7 @@ export class ForestSection extends Section {
       decor.christmasTree(it, false, how < 0.62 ? 'warm' : how < 0.76 ? 'candle' : how < 0.89 ? 'mini' : 'c9');
     });
 
+    yield;
     /* ---- a small tree lit far back in the woods, where there is a gap to see it through ---- */
     for (let k = 0; k < 2; k++) {
       let best = null;
@@ -80,6 +83,7 @@ export class ForestSection extends Section {
       decor.christmasTree(it, true);
     }
 
+    yield;
     /* ---- strings of lights between trailside trees ---- */
     for (const side of [-1, 1]) {
       const near = live()
@@ -96,6 +100,7 @@ export class ForestSection extends Section {
       }
     }
 
+    yield;
     /* ---- a string across the trail overhead ---- */
     const nOver = (r() < 0.8 ? 1 : 0) + (r() < 0.3 ? 1 : 0);
     for (let k = 0; k < nOver; k++) {
@@ -118,6 +123,7 @@ export class ForestSection extends Section {
       decor.span(A, L, B, R, sag);
     }
 
+    yield;
     /* ---- garlands ---- */
     for (const it of live()) {
       if (it.used || it.v.o.base > 0.14 || it.H < 1.4 || it.H > 10 || Math.abs(it.lat) > T.clearAt(it.s) + 9) continue;
@@ -127,6 +133,7 @@ export class ForestSection extends Section {
       }
     }
 
+    yield;
     /* ---- a lantern on a post beside the trail ---- */
     for (let k = 0; k < 2; k++) {
       const s = this.s0 + 12 + (k + r()) * (this.length - 24) / 2, st = T.styleAt(s);
@@ -135,9 +142,12 @@ export class ForestSection extends Section {
       if (!this.zones.some(([zs, zl, q]) => Math.hypot(zs - s, zl - lat) < q + 0.4)) decor.lantern(s, lat);
     }
 
+    yield;
     this.scatterFlora(items);
     this.items = items;
+    yield;
     this.addTrees(items);
+    yield;
     decor.finish();
   }
 }
