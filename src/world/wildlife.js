@@ -281,6 +281,17 @@ export class Wildlife {
     for (let t = 0; t < secs; t += this.dt) { if (stop?.()) return; yield; }
   }
   // the rest of a path, from where p is on it
+  // throws a path from side to side, where there is room
+  jink(path) {
+    const at = path.map((q) => ({ ...q })), every = 1.6 + this.r(), obs = this.obstacles(Math.min(...at.map((q) => q.s)) - 3, Math.max(...at.map((q) => q.s)) + 3);
+    let run = 0, way = this.r() < 0.5 ? 1 : -1;
+    for (let i = 1; i < path.length - 1; i++) {
+      const a = at[i - 1], b = at[i + 1], l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      run += Math.hypot(at[i].x - a.x, at[i].z - a.z);
+      const o = 0.55 * way * Math.sin(Math.PI * run / every) * Math.min(1, run), x = at[i].x - (b.z - a.z) / l * o, z = at[i].z + (b.x - a.x) / l * o, q = this.track.locate(x, z, at[i].s);
+      if (this.cost(obs, q.s, q.lat, 0.25, 0.5) <= this.cost(obs, at[i].s, at[i].lat, 0.25, 0.5) + 0.2) Object.assign(path[i], { x, z, s: q.s, lat: q.lat });
+    }
+  }
   onward(p, path) { return path.slice(path.reduce((b, q, j) => (Math.hypot(q.x - p.x, q.z - p.z) < Math.hypot(path[b].x - p.x, path[b].z - p.z) ? j : b), 0)); }
   // It comes trotting out of the trees with its head low, stops short of the trail with its eyes on
   // the walker and often one forefoot in the air, sinks down, and darts over, low and quick. Once
@@ -371,16 +382,20 @@ export class Wildlife {
       yield* this.rest(p, 1.6 + 3 * r(), gone);
       if (!near && r() < 0.4) { W.sit = 0; W.yaw = p.yaw + (r() - 0.5); W.speed = 0.5; for (let t = 0; t < 0.9; t += this.dt) yield; W.speed = 0; }
     }
-    W.sit = 0; W.graze = 0; W.alert = 0.4; W.look = null;
+    // it presses itself flat, ears down, and then is off, turning this way and that
+    W.sit = W.graze = W.alert = 0; W.look = null; W.crouch = 1;
+    yield* this.rest(p, 0.35 + 0.35 * r());
+    W.crouch = 0; W.dash = true;
     const from = this.track.locate(p.x, p.z, p.s), path = this.way(from, { s: from.s + 9, lat: side * 24 }, { wide: 0.25, brush: 0.5, spread: 8 }) ?? this.straight(from, side);
+    this.jink(path);
     const stop = 9 + 4 * r();
     let looked = false;
-    yield* this.along(p, path, 3.6 + 0.8 * r(), (q) => !looked && Math.abs(q.lat) > stop && (looked = true));
+    yield* this.along(p, path, 5.2 + 0.8 * r(), (q) => !looked && Math.abs(q.lat) > stop && (looked = true));
     if (looked) {
-      yield* this.rest(p, 0.5); W.sit = 1; W.look = this.eye;
+      W.dash = false; yield* this.rest(p, 0.5); W.sit = 1; W.alert = 1; W.look = this.eye;
       yield* this.rest(p, 2 + 2 * r(), () => p.far < 8);
-      W.sit = 0; W.look = null; yield* this.rest(p, 0.35);
-      yield* this.along(p, this.onward(p, path), 3.8);
+      W.sit = W.alert = 0; W.look = null; yield* this.rest(p, 0.35);
+      yield* this.along(p, this.onward(p, path), 2.4);
     }
     p.goal = 0;
   }

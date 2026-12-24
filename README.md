@@ -245,7 +245,7 @@ Measured on an Apple M1 Max in headless Chrome on a 60 Hz clock, walking the sam
 
 - **Fox.** Trots out of the trees about ten metres ahead with its head low and usually stops short of the trail to look, often with one forefoot raised. Then it sinks down and darts across. On the far side it drops back to a trot, and sometimes looks back.
 - **Deer.** A doe, a pair, a doe with a fawn, or a stag, at the edge of the trees and never on the trail. They raise their heads as the walker comes near, then walk off into the forest. Places are chosen where trees do not hide them, by a light if there is one.
-- **Hare.** Sits beside the trail in its white winter coat and bolts.
+- **Hare.** Sits beside the trail in its white winter coat, back on its haunches with its forefeet down. When the walker is near it presses itself flat, then bolts from side to side into the forest, where it sometimes stops to look back.
 - **Snowy owl.** On a lamp post, a lantern or a village's entrance arch. Its head follows the walker, its eyes are half closed, it blinks, and now and then it hoots. Some fly off when one comes close, and keep flying until they have faded out of sight.
 
 How they are made:
@@ -253,6 +253,7 @@ How they are made:
 - **Bodies** (`src/world/animals.js`, `src/world/beast.js`). Each is described by a skeleton and a few dozen rounded cones, which are run together into one skin. Fur is that skin drawn again up to 11 times, each layer farther out with fewer hairs. They are built in small steps once the walk has begun.
 - **Movement** (`src/world/creature.js`). Nothing is recorded. A planted foot stays where it is until its turn to step, and the legs, back, neck and tail follow from the feet and the ground.
   - The fox walks and trots with its feet almost in one line, the hind foot landing in the print of the forefoot. It gallops with its feet bunched under a rounded back, then stretched out, its tail level behind it.
+  - The hare bounds: its forefeet land one after the other, its hind feet swing past them and land together in front, and throw it into a long flat leap with its legs trailing. Slower, it hops the same way.
   - The owl's wings beat from the shoulder. The elbow and wrist follow a little later, and the wing folds on the way up. In flight its body lies flat, its head reaches forward and its tail opens.
 - **Light.** They read the baked light where they stand. They cast shadows in moonlight, darken the snow under them, and leave footprints.
 - **Cost.** At 1600 × 900, about 0.2 ms a frame when none is near, on top of about 9.5 ms, and 2 ms more with three deer seven metres away. The script takes about 0.15 ms a frame.

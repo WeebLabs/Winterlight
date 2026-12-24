@@ -82,8 +82,11 @@ const GAITS = {
   // stretched out; the forefeet land at 0.46 and 0.58, the other way round; and it flies again,
   // gathered up, at about 0.9.
   run: { off: [0.79, 0.67, 0.21, 0.31], duty: 0.21 },
-  bound: { off: [0.0, 0.10, 0.42, 0.47], duty: 0.26 },
 };
+// A hare's bound. The forefeet come down one after the other; the hind feet swing past them on either
+// side, land together ahead of their prints, and throw it into a long flat leap. These are the times
+// at which the feet land; how long they stand depends on the speed.
+const BOUND = [0.60, 0.48, 0.0, 0.05];
 
 export class Walker extends Puppet {
   // ground(x, z) is the height of the snow at a place of the world
@@ -94,7 +97,7 @@ export class Walker extends Puppet {
     this.slope = new Spring(0, 5); this.bank = new Spring(0, 5); this.height = new Spring(0, 9);
     this.want = { speed: 0, yaw: 0, look: null, graze: 0, alert: 0, sit: 0, flag: 0, tilt: 0, paw: 0, crouch: 0 };   // what its mind asks of it
     this.neckYaw = new Spring(0, 7); this.neckPitch = new Spring(0, 7); this.graze = new Spring(0, 2.6); this.alert = new Spring(0, 4); this.sit = new Spring(0, 3.5); this.flag = new Spring(0, 5); this.tilt = new Spring(0, 8); this.paw = new Spring(0, 6); this.crouch = new Spring(0, 12);
-    this.line = 1;                 // how far apart its left and right feet are set
+    this.line = this.line2 = 1;    // how far apart its left and right feet are set, fore and hind
     this.tailYaw = [0, 1, 2, 3].map((k) => new Spring(0, 9 - 1.6 * k)); this.tailPitch = [0, 1, 2, 3].map((k) => new Spring(0, 10 - 1.6 * k));
     this.ears = [0, 1].map(() => ({ yaw: new Spring(0, 14), goal: 0, next: 0, flick: 0 }));
     this.blink = 0; this.nextBlink = 1 + 3 * r(); this.chew = 0;
@@ -124,7 +127,7 @@ export class Walker extends Puppet {
   }
   // where a foot belongs under the body, `ahead` metres farther along
   home(l, ahead, out) {
-    const c = Math.cos(this.yaw), s = Math.sin(this.yaw), hx = l.home.x + ahead, hz = l.home.z * this.line;
+    const c = Math.cos(this.yaw), s = Math.sin(this.yaw), hx = l.home.x + ahead, hz = l.home.z * (l.fore ? this.line : this.line2);
     out.x = this.x + hx * c + hz * s; out.z = this.z - hx * s + hz * c;
     out.y = this.ground(out.x, out.z);
     return out;
@@ -144,34 +147,35 @@ export class Walker extends Puppet {
     const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
     this.x += this.v * c * dt; this.z -= this.v * s * dt;
 
-    this.line = 1 - (g.narrow ?? 0) * smoothstep(0.25, 1, this.v);
+    this.line = this.line2 = 1 - (g.narrow ?? 0) * smoothstep(0.25, 1, this.v);
+    if (g.wide) this.line2 = 1 + g.wide * smoothstep(0.25, 1, this.v);
 
     /* ---- the gait ---- */
-    const kind = g.bound ? 'bound' : this.v / S > (g.runAt ?? 99) ? 'run' : this.v / S > g.trotAt ? 'trot' : 'walk', G = GAITS[kind];
-    const fast = this.v / S, base = kind === 'walk' ? g.walk : kind === 'run' ? g.run : g.trot, ref = kind === 'walk' ? g.trotAt * 0.6 : kind === 'trot' ? g.trotAt * 1.7 : kind === 'run' ? g.runAt * 1.8 : 2.2;
-    const stride = base * S * clamp(0.6 + 0.4 * fast / ref, 0.55, 1.35), freq = this.v / stride;
+    const kind = g.bound ? 'bound' : this.v / S > (g.runAt ?? 99) ? 'run' : this.v / S > g.trotAt ? 'trot' : 'walk', fast = this.v / S, duties = g.bound ? [0, 1].map((h) => lerp(0.44, h ? 0.27 : 0.19, smoothstep(0.3, 3.5, fast))) : [GAITS[kind].duty, GAITS[kind].duty], off = g.bound ? BOUND.map((t, k) => (t + duties[k >> 1]) % 1) : GAITS[kind].off;
+    const base = kind === 'walk' ? g.walk : kind === 'run' ? g.run : g.trot, ref = kind === 'walk' ? g.trotAt * 0.6 : kind === 'trot' ? g.trotAt * 1.7 : kind === 'run' ? g.runAt * 1.8 : 2.2;
+    const stride = g.bound ? S * clamp(0.30 + 0.25 * fast, 0.36, 1.6) : base * S * clamp(0.6 + 0.4 * fast / ref, 0.55, 1.35), freq = this.v / stride;
     this.going = this.v > 0.05 ? kind : 'stand';
     const before = this.phase;
     this.phase = (this.phase + freq * dt) % 1;
     let up = 0;
     for (const l of this.legs) up += l.q < 1;
     this.legs.forEach((l, k) => {
-      const lift = (this.phase - G.off[k] + 1) % 1, was = (before - G.off[k] + 1) % 1, stand = G.duty / Math.max(freq, 0.01);
+      const duty = duties[k >> 1], lift = (this.phase - off[k] + 1) % 1, was = (before - off[k] + 1) % 1, stand = duty / Math.max(freq, 0.01);
       if (l.q >= 1) {
         this.home(l, 0, v1);
         const far = Math.hypot(v1.x - l.p.x, v1.z - l.p.z);
         // lifted by the gait, or, when all but standing, because it is out of place
         if ((this.v > 0.08 && lift < was) || (this.v > 0.08 && far > Math.min(0.62 * stride, 0.8 * (l.L[0] + l.L[1] + l.L[2])) && up < (g.bound ? 4 : 2)) || (this.v <= 0.3 && up < 1 && far > 0.055 * S * (g.bound ? 0.6 : 1) + 0.03)) {
           l.q = 0; l.from.x = l.p.x; l.from.z = l.p.z; l.fromY = l.p.y; up++;
-          l.dur = this.v > 0.3 ? (1 - G.duty) / freq : 0.42 * Math.sqrt(S);
-          l.lift = g.lift * S * (kind === 'walk' ? clamp(0.35 + far / (0.5 * stride), 0.4, 1) : 1.15);
+          l.dur = this.v > 0.3 ? (1 - duty) / freq : 0.42 * Math.sqrt(S);
+          l.lift = g.lift * S * (kind === 'walk' ? clamp(0.35 + far / (0.5 * stride), 0.4, 1) : g.bound ? 0.5 + (l.fore ? 0.8 : 0.35) * smoothstep(0.3, 3, fast) : 1.15);
         }
       }
       if (l.q < 1) {
         l.q = Math.min(1, l.q + dt / l.dur);
         // it lands ahead of its place by half of what the body will cover while it stands
-        this.home(l, this.v * ((1 - l.q) * l.dur + (this.v > 0.3 ? Math.min(stand, 0.8) * 0.5 : 0)), v2);
-        const e = l.q * l.q * (3 - 2 * l.q);
+        this.home(l, this.v * ((1 - l.q) * l.dur + (this.v > 0.3 ? Math.min(stand, 0.8) * 0.5 : 0)) + (g.bound && !l.fore ? 0.05 * S * Math.min(1, fast) : 0), v2);
+        const q = g.bound ? Math.pow(l.q, lerp(1, l.fore ? 0.75 : 1.45, Math.min(1, fast / 3))) : l.q, e = q * q * (3 - 2 * q);
         if (l.q < 0.86 || !l.to) l.to = { x: v2.x, y: v2.y, z: v2.z };
         l.p.x = lerp(l.from.x, l.to.x, e); l.p.z = lerp(l.from.z, l.to.z, e);
         l.high = l.lift * Math.sin(Math.PI * Math.pow(l.q, 0.8)) ** 0.9;
@@ -194,19 +198,22 @@ export class Walker extends Puppet {
     const round = fleet * Math.cos(ph - 0.9 * TAU);
     if (kind === 'run') bob = -0.010 * S * round;
     pitch += 0.16 * round;
-    if (kind === 'bound') { bob = go * S * 0.085 * (0.45 + Math.sin(ph - 2.6)); pitch += go * 0.26 * Math.sin(ph + 2.4); }
+    // A bound: gathered up at 0.88, the rump high and the back round; stretched out at 0.38. It is
+    // off the ground at both, and its shoulders go up with the push and down as the forefeet land.
+    const bunch = kind === 'bound' ? go * Math.cos(ph - 0.88 * TAU) : 0, quick = smoothstep(0.5, 3.5, fast);
+    if (kind === 'bound') { bob = go * S * ((0.010 + 0.016 * quick) * Math.cos(2 * (ph - 0.38 * TAU)) + quick * (0.016 - 0.014 * bunch)); pitch += go * (0.15 * Math.cos(ph - 0.20 * TAU) + 0.10 * (1 + bunch) - 0.04 - 0.13 * quick * Math.max(0, -bunch)); }
     const sit = this.sit.to(w.sit, dt), graze = this.graze.to(w.graze, dt), alert = this.alert.to(w.alert, dt);
     this.y = this.height.to((front + back) / 2, dt);
     const breath = 0.0022 * S * Math.sin(this.t * 1.9);
     const root = v3.set(this.x - shift.x, this.y - this.sink + bob + breath, this.z - shift.z);
     const crouch = this.crouch.to(w.crouch, dt), paw = this.paw.to(w.paw, dt);
-    root.y -= (0.018 * fleet + 0.045 * crouch) * S;   // and it runs low
+    root.y -= (0.018 * fleet + (g.bound ? 0.075 : 0.045) * crouch) * S;   // and it runs low
     // it leans down a little to graze, and sits back on its haunches to look about
-    pitch += -(this.def.stoop ?? 0.10) * graze + 0.62 * sit;
+    pitch += -(this.def.stoop ?? 0.10) * graze + 0.52 * sit;
     const R0 = this.rot[0].setFromEuler(e1.set(roll, this.yaw + sway * 0.5, pitch, 'YZX'));
-    v1.copy(this.at[0]); v1.y -= 0.02 * graze + (g.bound ? 0.045 : 0.12) * sit; v1.x += 0.0;
+    v1.copy(this.at[0]); v1.y -= 0.02 * graze + (g.bound ? 0.072 : 0.12) * sit; v1.x += 0.0;
     this.pos[0].copy(v1.multiplyScalar(S)).applyQuaternion(q1.setFromEuler(e1.set(0, this.yaw, pitch * (1 - sit), 'YZX'))).add(root);
-    const arch = kind === 'bound' ? go * 0.42 * Math.sin(ph + 0.9) : -0.23 * round;
+    const arch = kind === 'bound' ? -(0.24 + 0.08 * quick) * (go + bunch) : -0.23 * round;
     this.turn('spine', -sway + clamp(this.spin * 0.10, -0.16, 0.16), arch * 0.5, 0); this.turn('chest', -sway * 0.6 + clamp(this.spin * 0.10, -0.16, 0.16), arch * 0.5 - 0.05 * graze, -bank * 0.5);
     this.follow(1); this.follow(2);
 
@@ -223,8 +230,8 @@ export class Walker extends Puppet {
     // the neck reaches down in three places to bring the mouth to the snow
     const D = this.def.graze ?? [-1.02, -0.62, 0.20], browse = graze * (0.05 * Math.sin(this.t * 0.8) + 0.03 * Math.sin(this.t * 2.1));
     this.turn('neck1', ny * 0.30, D[0] * graze - low + nod + np * 0.2 + 0.10 * alert - pitch * 0.35 * (1 - graze), 0);
-    this.turn('neck2', ny * 0.34, D[1] * graze + low * 0.35 + np * 0.25 + browse - 0.35 * sit, 0);
-    this.turn('head', ny * 0.36, D[2] * graze + low * 0.6 - nod + np * 0.55 + browse + 0.02 * Math.sin(this.t * 1.3) * (1 - alert) - 0.25 * sit, this.tilt.to(w.tilt, dt));
+    this.turn('neck2', ny * 0.34, D[1] * graze + low * 0.35 + np * 0.25 + browse - 0.14 * sit, 0);
+    this.turn('head', ny * 0.36, D[2] * graze + low * 0.6 - nod + np * 0.55 + browse + 0.02 * Math.sin(this.t * 1.3) * (1 - alert) - 0.12 * sit + 0.12 * bunch, this.tilt.to(w.tilt, dt));
     for (const n of ['neck1', 'neck2', 'head']) this.follow(this.names[n]);
 
     /* ---- eyelids, ears and tail ---- */
@@ -239,7 +246,7 @@ export class Walker extends Puppet {
       if (ear.next < 0) { ear.next = 0.7 + 3.5 * this.r(); ear.goal = (this.r() - 0.35) * 1.1 * (1 - alert); if (this.r() < 0.25) ear.flick = 1; }
       ear.flick = Math.max(0, ear.flick - dt / 0.32);
       const a = ear.yaw.to(ear.goal, dt) + 0.7 * Math.sin(ear.flick * TAU * 1.5) * ear.flick, flat = go * (kind === 'walk' ? 0.1 : 0.45) * (1 - alert);
-      this.turn(k ? 'earL' : 'earR', side * (a * 0.8 + flat * 0.5), flat * 0.7 + (g.bound ? go * 0.5 : 0), side * -0.12 * alert);
+      this.turn(k ? 'earL' : 'earR', side * (a * 0.8 + flat * 0.5), g.bound ? go * 0.16 + 0.10 * bunch + 0.85 * crouch : flat * 0.7, side * -0.12 * alert);
       this.follow(this.names[k ? 'earL' : 'earR']);
     });
     const flag = this.flag.to(w.flag, dt), tails = this.def.bones.filter((b) => b.name.startsWith('tail')).length;
@@ -266,14 +273,14 @@ export class Walker extends Puppet {
     // one forefoot held up, in doubt
     const held = l === this.legs[1] ? this.paw.x : 0;
     if (held > 0.01) D.addScaledVector(Y, 0.075 * S * held).addScaledVector(v1.copy(X).applyQuaternion(R0), 0.022 * S * held);
-    // a hare sitting up holds its forefeet off the ground
-    if (sit > 0.02 && l.fore && this.def.gait.bound) D.lerp(v1.copy(l.root).add(v2.set(0.045, -0.085, 0)).sub(this.at[2]).multiplyScalar(S).applyQuaternion(this.rot[2]).add(this.pos[2]), smoothstep(0.1, 0.8, sit));
+    if (this.def.gait.bound && l.fore && sit > 0.01) D.addScaledVector(v1.copy(X).applyQuaternion(q1.setFromEuler(e1.set(0, this.yaw, 0, 'YZX'))), -0.040 * S * sit);   // sitting, it draws its forefeet in under it
     const f = v1.copy(X).applyQuaternion(R0), HD = v2.subVectors(H, D);
     // the plane the leg bends in: n points to the right, up0 as near upright as the plane allows
     const n = _n.crossVectors(f, HD).normalize(), up0 = _u.copy(Y).addScaledVector(n, -n.y).normalize(), fw = _f.crossVectors(up0, n).normalize();
     const lean = Math.atan2(HD.dot(fw), HD.dot(up0)) - l.lean0, swing = Math.max(l.q < 1 ? Math.sin(Math.PI * Math.min(1, l.q * 1.15)) : 0, 0.9 * held);
-    const bound = this.def.gait.bound;
-    const tilt = l.fore ? l.tilt0 + lean * 0.85 + swing * 0.95 : l.tilt0 + lean * (bound ? 0.5 : 0.8) - swing * (bound ? -0.5 : 0.30);
+    // a hare's hind feet trail behind it after the push, soles up, before they swing forward
+    const bound = this.def.gait.bound, trail = bound && !l.fore && l.q < 0.7 ? Math.sin(Math.PI * l.q / 0.7) * smoothstep(0.6, 4, this.v / S) : 0;
+    const tilt = l.fore ? l.tilt0 + lean * 0.85 + swing * 0.95 : l.tilt0 + lean * 0.8 - (bound ? -1.05 * trail : 0.30 * swing);
     const Cc = this.pos[i2].copy(D).addScaledVector(up0, Math.cos(tilt) * L3).addScaledVector(fw, Math.sin(tilt) * L3);
     const HC = _c.subVectors(Cc, H);
     let d = HC.length();
@@ -288,7 +295,7 @@ export class Walker extends Puppet {
     this.aim(i1, l.rest[1], _d.subVectors(Cc, B).normalize(), n);
     this.aim(i2, l.rest[2], _d.subVectors(D, Cc).normalize(), n);
     // the foot lies flat, and hangs while it is in the air
-    this.rot[i3].setFromEuler(e1.set(0, l.yaw || this.yaw, 0, 'YZX')).multiply(q1.setFromAxisAngle(Z, -swing * (l.fore ? 1.0 : 0.75) + (l.q < 1 ? 0 : -clamp(lean, 0, 0.6) * 0.5)));
+    this.rot[i3].setFromEuler(e1.set(0, l.yaw || this.yaw, 0, 'YZX')).multiply(q1.setFromAxisAngle(Z, (bound && !l.fore ? -1.7 * trail : -swing * (l.fore ? 1.0 : 0.75)) + (l.q < 1 ? 0 : -clamp(lean, 0, 0.6) * 0.5)));
   }
   // turns a bone so that what pointed along `rest` points along `dir`, with n still to the right
   aim(i, rest, dir, n) {
