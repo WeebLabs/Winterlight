@@ -240,7 +240,7 @@ export class Wildlife {
     const c = this.track.sample(at.s);
     p.s = at.s;
     p.place(c.x + at.lat * c.nx, c.z + at.lat * c.nz, yaw);
-    Object.assign(p.want, { speed: 0, look: null, graze: 0, alert: 0, sit: 0, flag: 0, tilt: 0, dash: false });
+    Object.assign(p.want, { speed: 0, look: null, graze: 0, alert: 0, sit: 0, flag: 0, tilt: 0, paw: 0, crouch: 0, dash: false });
     this.out.push(p);
   }
   // a fox crosses the trail about ten metres ahead of the walker
@@ -263,7 +263,7 @@ export class Wildlife {
   /* ---- what each of them does: a script yields once a frame ---- */
   // walks a path; stop(p) ends it early
   *along(p, pts, speed, stop = null) {
-    let i = 1;
+    let i = Math.min(1, pts.length - 1);
     const look = 0.35 + 0.35 * p.size;
     for (;;) {
       while (i < pts.length - 1 && Math.hypot(pts[i].x - p.x, pts[i].z - p.z) < look) i++;
@@ -282,20 +282,33 @@ export class Wildlife {
   }
   // the rest of a path, from where p is on it
   onward(p, path) { return path.slice(path.reduce((b, q, j) => (Math.hypot(q.x - p.x, q.z - p.z) < Math.hypot(path[b].x - p.x, path[b].z - p.z) ? j : b), 0)); }
-  // It comes to the edge of the trail, stands for a moment with its eyes on the walker, and darts over,
-  // low and quick, into the trees on the other side.
+  // It comes trotting out of the trees with its head low, stops short of the trail with its eyes on
+  // the walker and often one forefoot in the air, sinks down, and darts over, low and quick. Once
+  // among the trees on the other side it drops to a trot, and may look back.
   *crossing(p, path, pace, half) {
     const r = this.r, W = p.want, near = () => p.far < 6, side = Math.sign(path[0].lat);
     let there = false;
     yield* this.along(p, path, pace, (q) => (there = q.lat * side < half + 1.7) || near());
-    if (there && r() < 0.8) {
+    if (there && r() < 0.85) {
       W.look = this.eye; W.alert = 1;
-      yield* this.rest(p, 0.8 + 1.1 * r(), near);
-      W.look = null;
+      const wait = 0.9 + 1.2 * r(), paw = r() < 0.7;
+      yield* this.rest(p, 0.35, near);
+      W.paw = paw ? 1 : 0;
+      yield* this.rest(p, wait, near);
+      W.look = null; W.paw = 0; W.crouch = 1;
+      yield* this.rest(p, 0.22);
     }
-    W.alert = 0; W.dash = true;
-    yield* this.along(p, this.onward(p, path), 4.6 + 0.7 * r());
+    W.alert = W.crouch = 0; W.dash = true;
+    const safe = half + 5 + 3 * r(), rest = this.onward(p, path);
+    yield* this.along(p, rest, 4.6 + 0.7 * r(), (q) => q.lat * side < -safe);
     W.dash = false;
+    if (r() < 0.6 && p.far > 7) {
+      yield* this.along(p, this.onward(p, path), 1.8, (q) => q.lat * side < -safe - 1.5);
+      W.look = this.eye; W.alert = 1;
+      yield* this.rest(p, 1 + 1.4 * r(), () => p.far < 6);
+      W.look = null; W.alert = 0;
+    }
+    yield* this.along(p, this.onward(p, path), 2.1);
     p.goal = 0;
   }
   straight(from, side) {
@@ -394,7 +407,7 @@ export class Wildlife {
     const p = this.owl = this.take('owl', 0.95 + 0.12 * this.r()), c = best.sec;
     p.s = best.s; p.at0 = best;
     p.place(best.p.x + c.ox, best.p.y - 0.012, best.p.z + c.oz, best.yaw);
-    p.want.look = null; p.want.hoot = p.want.tilt = 0;
+    p.want.look = null; p.want.hoot = p.want.tilt = p.want.crouch = 0;
     this.out.push(p);
     p.script = this.perching(p, best);
     return true;
@@ -421,32 +434,38 @@ export class Wildlife {
     at.left = true;
     p.goal = 0;
   }
-  // It drops from its perch, opens its wings, beats a few times and glides off along the trail, up and
-  // into the trees. Owls make no sound at this.
+  // It crouches, springs off with a few deep beats, dips, and goes off low along the trail, then up and
+  // in among the trees, by turns beating and gliding. It flies on for as long as there is anything of
+  // it to be seen. Owls make no sound at this.
   *flight(p) {
-    const T = this.track, r = this.r, W = p.want, side = Math.sign(p.at0.lat || r() - 0.5), at = T.locate(p.x, p.z, p.s);
-    const to = [[at.s + 9, side * 0.8, 1.1], [at.s + 22, -side * 1.5, 3.2], [at.s + 40, -side * 7, 8], [at.s + 60, -side * 16, 13]].map(([s, lat, up]) => { const c = T.sample(s); return { x: c.x + lat * c.nx, y: c.y + 2.6 + up, z: c.z + lat * c.nz }; });
-    let i = 0, sp = 1.2, climb = 0.4;
-    W.look = null; W.tilt = 0;
-    p.flap = 1;
-    const c0 = T.sample(at.s);
-    let dir = Math.atan2(-(to[0].z - p.z), to[0].x - p.x);
-    for (let t = 0; t < 0.45; t += this.dt) { p.yaw += turnTo(p.yaw, dir) * Math.min(1, this.dt * 7); p.want.hoot = 0; p.open = Math.min(1, t / 0.45); yield; }
-    for (let t = 0; t < 9 && i < to.length; t += this.dt) {
-      const q = to[i], dx = q.x - p.x, dz = q.z - p.z, flat = Math.hypot(dx, dz);
-      if (flat < 3) { i++; continue; }
-      p.open = 1;
-      dir = Math.atan2(-dz, dx);
-      const turn = clamp(turnTo(p.yaw, dir) * 2.2, -1.5, 1.5);
-      p.yaw += turn * this.dt;
-      p.roll = damp(p.roll, -turn * 0.45, 4, this.dt);
-      sp = damp(sp, 6.2, 1.3, this.dt);
-      climb = damp(climb, clamp((q.y - p.y) / flat * sp, -1.2, 2.2) - 1.1 * Math.exp(-t * 2.5), 3, this.dt);
-      p.pitch = damp(p.pitch, climb / Math.max(sp, 2) * 0.8, 4, this.dt);
-      // some beats, a glide, some beats
-      p.flap = damp(p.flap, (t % 2.9) < 1.7 || t < 1.5 ? 1 : 0.06, 6, this.dt);
-      p.x += Math.cos(p.yaw) * sp * this.dt; p.z -= Math.sin(p.yaw) * sp * this.dt; p.y += climb * this.dt;
-      if (p.far > 34) break;
+    const T = this.track, r = this.r, W = p.want, at = T.locate(p.x, p.z, p.s), obs = this.obstacles(at.s + 20, at.s + 80);
+    const route = (side) => [[9, 0.8, 1.1], [22, -1.2, 2.8], [36, -4, 6], [52, -9, 10.5], [80, -17, 16]].map(([s, lat, up]) => [at.s + s, side * lat, up]);
+    const bad = (side) => { const w = route(side); let c = 0; for (let i = 2; i < w.length; i++) for (let u = 0; u < 1; u += 0.2) c += Math.min(this.cost(obs, lerp(w[i - 1][0], w[i][0], u), lerp(w[i - 1][1], w[i][1], u), 1.2), 6); return c + 4 * r(); };
+    const to = route(bad(1) < bad(-1) ? 1 : -1).map(([s, lat, up]) => { const c = T.sample(s); return { x: c.x + lat * c.nx, y: c.y + 2.6 + up, z: c.z + lat * c.nz }; });
+    const aim = (q) => Math.atan2(-(q.z - p.z), q.x - p.x);
+    W.look = null; W.tilt = W.hoot = 0; W.crouch = 1;
+    for (let t = 0; t < 0.34; t += this.dt) { p.yaw += turnTo(p.yaw, aim(to[0])) * Math.min(1, this.dt * 9); yield; }
+    W.crouch = 0;
+    p.beat = 0.93; p.flap = 1; p.rate = 3.3;       // the wings open upward, into the first stroke
+    let i = 0, sp = 1.0, climb = 1.0;
+    for (let t = 0; ; t += this.dt) {
+      const dt = this.dt;
+      while (i < to.length - 1 && (Math.hypot(to[i].x - p.x, to[i].z - p.z) < 5 || Math.abs(turnTo(p.yaw, aim(to[i]))) > 1.7)) i++;
+      const q = to[i], flat = Math.max(4, Math.hypot(q.x - p.x, q.z - p.z)), past = i === to.length - 1 && (flat < 8 || Math.abs(turnTo(p.yaw, aim(q))) > 1.2);
+      p.open = Math.min(1, t / 0.30);
+      const bend = past ? 0 : clamp(turnTo(p.yaw, aim(q)) * 1.8, -1.1, 1.1);
+      p.bend = damp(p.bend ?? 0, bend, 5, dt);
+      p.yaw += p.bend * dt;
+      p.roll = damp(p.roll, -p.bend * 0.5, 4, dt);
+      sp = damp(sp, 6.2, 1.2, dt);
+      climb = damp(climb, past ? 0.8 : clamp((q.y - p.y) / flat * sp, -1.2, 2.0) - 2.6 * Math.exp(-((t - 0.45) ** 2) / 0.10), 3.2, dt);
+      p.pitch = damp(p.pitch, climb / Math.max(sp, 2.5) * 0.7 + 0.35 * Math.exp(-t * 2.2), 5, dt);
+      // some beats, a glide, some beats; it does not glide while it climbs hard
+      const beats = t < 2.2 || climb > 1.5 || (t % 3.4) < 1.9;
+      p.flap = damp(p.flap, beats ? (t < 1.4 ? 1 : 0.82) : 0.03, beats ? 6 : 4, dt);
+      p.rate = damp(p.rate, 2.5, 1.0, dt);
+      p.x += Math.cos(p.yaw) * sp * dt; p.z -= Math.sin(p.yaw) * sp * dt; p.y += climb * dt;
+      if (p.far > 46 || t > 20) p.goal = 0;
       yield;
     }
   }

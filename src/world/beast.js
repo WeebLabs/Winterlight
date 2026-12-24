@@ -179,14 +179,15 @@ function mirror(skin, start, n, idx, shells, other) {
 
 const V = (a) => new THREE.Vector3(...a);
 /* A leaf, for ears, feather tufts and wings: from base along dir, `len` long and `wide` across,
-   hollow side toward face, thick in the middle. shape(u) is its half-width along it. */
+   hollow side toward face, thick in the middle. shape(u) is its half-width along it, and skew(u) how
+   far its middle line lies to the side (m). */
 function leaf(skin, o, other) {
   const U = o.along ?? 9, W = o.across ?? 7, dir = V(o.dir).normalize(), face = V(o.face), side = new THREE.Vector3().crossVectors(dir, face).normalize();
   face.crossVectors(side, dir).normalize();
   const shape = o.shape ?? ((u) => Math.sin(Math.PI * Math.min(1, 0.16 + 0.84 * u) ** 0.8) ** 0.75), P = new THREE.Vector3(), n = new THREE.Vector3(), start = skin.count, idx = [], c = new THREE.Color(), base = V(o.base);
   for (const f of [1, -1]) for (let i = 0; i <= U; i++) for (let j = 0; j <= W; j++) {
     const u = i / U, x = (j / W) * 2 - 1, w = Math.max(0, shape(u)) * o.wide * 0.5, thick = o.thick * (1 - x * x) * (1 - 0.7 * u);
-    P.copy(base).addScaledVector(dir, u * o.len).addScaledVector(side, x * w).addScaledVector(face, o.cup * w * x * x * (1 - 0.35 * u) + (o.bow ?? 0) * u * u * o.len + f * thick);
+    P.copy(base).addScaledVector(dir, u * o.len).addScaledVector(side, x * w + (o.skew?.(u) ?? 0)).addScaledVector(face, o.cup * w * x * x * (1 - 0.35 * u) + (o.bow ?? 0) * u * u * o.len + f * thick);
     n.copy(face).addScaledVector(side, -x * o.cup * 1.2 + f * x * 0.35).multiplyScalar(f).normalize();
     o.paint(u, x, f, c);
     const bones = o.bones ? o.bones(u) : [[o.bone, 1]];
@@ -207,10 +208,24 @@ function leaf(skin, o, other) {
 }
 function eye(skin, o, other) {
   // a pupil, where there is a coloured iris to see it in, looks along o.look and is o.pupil wide (the cosine of its edge)
-  const g = o.pupil ? new THREE.SphereGeometry(o.r, 28, 26).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), V(o.look).normalize())) : new THREE.SphereGeometry(o.r, 12, 9), p = g.attributes.position, start = skin.count, iris = new THREE.Color(o.col ?? '#0a0705'), black = new THREE.Color('#050403'), look = o.pupil && V(o.look).normalize();
+  const g = o.pupil ? new THREE.SphereGeometry(o.r, 28, 26).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), V(o.look).normalize())) : new THREE.SphereGeometry(o.r, 12, 9), p = g.attributes.position, start = skin.count, iris = new THREE.Color(o.col ?? '#0a0705'), black = new THREE.Color(o.pupil ? '#0c0c2c' : '#050403'), look = o.pupil && V(o.look).normalize();
   for (let i = 0; i < p.count; i++) {
     const c = look && look.dot(new THREE.Vector3().fromBufferAttribute(p, i)) / o.r > o.pupil ? black : iris;
     skin.vert(p.getX(i) + o.at[0], p.getY(i) + o.at[1], p.getZ(i) + o.at[2], p.getX(i) / o.r, p.getY(i) / o.r, p.getZ(i) / o.r, c, [[o.bone, 1]], [1, 0, 0], 0, EYE);
+  }
+  const idx = [...g.index.array];
+  layer(skin, start, p.count, idx, 0);
+  mirror(skin, start, p.count, idx, 0, other);
+  g.dispose();
+  if (o.lid) lid(skin, o, other);
+}
+// An upper eyelid: half a shell over the eye, on a bone of its own at the middle of it. As built its
+// edge runs straight across the pupil; turned back, the eye is open, and turned forward, shut.
+function lid(skin, o, other) {
+  const g = new THREE.SphereGeometry(o.r * 1.07, 22, 9, 0, 2 * Math.PI, 0, Math.PI / 2), p = g.attributes.position, uv = g.attributes.uv, start = skin.count, R = o.r * 1.07, rim = new THREE.Color('#1a1614'), skinCol = new THREE.Color(o.lidCol), c = new THREE.Color();
+  for (let i = 0; i < p.count; i++) {
+    c.copy(skinCol).lerp(rim, uv.getY(i) < 0.12 ? 1 : 0);
+    skin.vert(p.getX(i) + o.at[0], p.getY(i) + o.at[1], p.getZ(i) + o.at[2], p.getX(i) / R, p.getY(i) / R, p.getZ(i) / R, c, [[o.lid, 1]], [0, -1, 0], 0, FUR);
   }
   const idx = [...g.index.array];
   layer(skin, start, p.count, idx, 0);
@@ -233,7 +248,7 @@ export function* buildBody(def) {
     yield* net(skin, part, other);
   }
   for (const l of def.leaves ?? []) { leaf(skin, { ...l, bone: bone(l.bone) }, other); yield; }
-  for (const e of def.eyes ?? []) eye(skin, { ...e, bone: bone(e.bone) }, other);
+  for (const e of def.eyes ?? []) eye(skin, { ...e, bone: bone(e.bone), lid: e.lid && bone(e.lid) }, other);
   // the skin, then the layers of fur from the innermost out
   const most = Math.max(...skin.layers.map((l) => l.shells)), idx = [], ranges = [], from = [], shell = [];
   for (let v = 0; v < skin.count; v++) { from.push(v); shell.push(0); }
@@ -348,7 +363,7 @@ float gHair = 0.5;`)
         + giFacing(v0, v1, reflect(-Vw, nW)) / PI * (0.04 + 0.6 * pow(1.0 - nv, 5.0));
       // An animal's eye sends light straight back where it came from: from the walker's side, when it
       // looks this way.
-      if (vCoat.y > 1.5) reflectedLight.directSpecular += (0.35 * PI * v0.rgb + 0.10 * uMoonE + vec3(0.004)) * uShine * 0.22 * pow(nv, 14.0) * (vColor.r > 0.2 ? vColor.rgb * 2.2 : vec3(0.75, 1.0, 0.45));
+      if (vCoat.y > 1.5) reflectedLight.directSpecular += (0.35 * PI * v0.rgb + 0.10 * uMoonE + vec3(0.004)) * uShine * 0.22 * pow(nv, 14.0) * (vColor.r > 0.2 ? vColor.rgb * 2.2 : vColor.b > 2.0 * vColor.r + 0.005 ? vec3(0.10, 0.05, 0.03) : vec3(0.75, 1.0, 0.45));   // an owl's hardly at all
     }
   }`);
 }

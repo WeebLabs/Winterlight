@@ -78,7 +78,10 @@ const LEGS = ['fR', 'fL', 'hR', 'hL'];
 const GAITS = {
   walk: { off: [0.25, 0.75, 0.0, 0.5], duty: 0.64 },
   trot: { off: [0.0, 0.5, 0.5, 0.0], duty: 0.46 },
-  run: { off: [0.12, 0.0, 0.52, 0.62], duty: 0.24 },
+  // A gallop: the hind feet land at 0 and 0.10, one after the other, and push off; the body flies
+  // stretched out; the forefeet land at 0.46 and 0.58, the other way round; and it flies again,
+  // gathered up, at about 0.9.
+  run: { off: [0.79, 0.67, 0.21, 0.31], duty: 0.21 },
   bound: { off: [0.0, 0.10, 0.42, 0.47], duty: 0.26 },
 };
 
@@ -89,8 +92,9 @@ export class Walker extends Puppet {
     this.ground = ground; this.r = r;
     this.x = this.z = this.y = 0; this.yaw = 0; this.v = 0; this.phase = 0; this.t = r() * 100;
     this.slope = new Spring(0, 5); this.bank = new Spring(0, 5); this.height = new Spring(0, 9);
-    this.want = { speed: 0, yaw: 0, look: null, graze: 0, alert: 0, sit: 0, flag: 0, tilt: 0 };   // what its mind asks of it
-    this.neckYaw = new Spring(0, 7); this.neckPitch = new Spring(0, 7); this.graze = new Spring(0, 2.6); this.alert = new Spring(0, 4); this.sit = new Spring(0, 3.5); this.flag = new Spring(0, 5); this.tilt = new Spring(0, 8);
+    this.want = { speed: 0, yaw: 0, look: null, graze: 0, alert: 0, sit: 0, flag: 0, tilt: 0, paw: 0, crouch: 0 };   // what its mind asks of it
+    this.neckYaw = new Spring(0, 7); this.neckPitch = new Spring(0, 7); this.graze = new Spring(0, 2.6); this.alert = new Spring(0, 4); this.sit = new Spring(0, 3.5); this.flag = new Spring(0, 5); this.tilt = new Spring(0, 8); this.paw = new Spring(0, 6); this.crouch = new Spring(0, 12);
+    this.line = 1;                 // how far apart its left and right feet are set
     this.tailYaw = [0, 1, 2, 3].map((k) => new Spring(0, 9 - 1.6 * k)); this.tailPitch = [0, 1, 2, 3].map((k) => new Spring(0, 10 - 1.6 * k));
     this.ears = [0, 1].map(() => ({ yaw: new Spring(0, 14), goal: 0, next: 0, flick: 0 }));
     this.blink = 0; this.nextBlink = 1 + 3 * r(); this.chew = 0;
@@ -120,7 +124,7 @@ export class Walker extends Puppet {
   }
   // where a foot belongs under the body, `ahead` metres farther along
   home(l, ahead, out) {
-    const c = Math.cos(this.yaw), s = Math.sin(this.yaw), hx = l.home.x + ahead, hz = l.home.z;
+    const c = Math.cos(this.yaw), s = Math.sin(this.yaw), hx = l.home.x + ahead, hz = l.home.z * this.line;
     out.x = this.x + hx * c + hz * s; out.z = this.z - hx * s + hz * c;
     out.y = this.ground(out.x, out.z);
     return out;
@@ -139,6 +143,8 @@ export class Walker extends Puppet {
     this.yaw += this.spin * dt;
     const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
     this.x += this.v * c * dt; this.z -= this.v * s * dt;
+
+    this.line = 1 - (g.narrow ?? 0) * smoothstep(0.25, 1, this.v);
 
     /* ---- the gait ---- */
     const kind = g.bound ? 'bound' : this.v / S > (g.runAt ?? 99) ? 'run' : this.v / S > g.trotAt ? 'trot' : 'walk', G = GAITS[kind];
@@ -184,19 +190,23 @@ export class Walker extends Puppet {
     let bob = 0, pitch = lean, sway = 0, roll = bank;
     if (kind === 'walk') { bob = go * 0.010 * S * Math.cos(ph * 2 + 0.8); pitch += go * 0.012 * Math.sin(ph * 2); sway = go * 0.045 * Math.sin(ph); roll += go * 0.022 * Math.sin(ph); }
     else if (kind === 'trot') { bob = go * 0.020 * S * Math.cos(ph * 2 - 0.4); sway = go * 0.025 * Math.sin(ph); }
-    else if (kind === 'run') { bob = 0.005 * S * Math.sin(ph); pitch += 0.03 * Math.sin(ph + 2.4); }   // it flows along, its back hardly rising
-    else { bob = go * S * 0.085 * (0.45 + Math.sin(ph - 2.6)); pitch += go * 0.26 * Math.sin(ph + 2.4); }
+    // it flows along, its back rounding and stretching but hardly rising
+    const round = fleet * Math.cos(ph - 0.9 * TAU);
+    if (kind === 'run') bob = -0.010 * S * round;
+    pitch += 0.16 * round;
+    if (kind === 'bound') { bob = go * S * 0.085 * (0.45 + Math.sin(ph - 2.6)); pitch += go * 0.26 * Math.sin(ph + 2.4); }
     const sit = this.sit.to(w.sit, dt), graze = this.graze.to(w.graze, dt), alert = this.alert.to(w.alert, dt);
     this.y = this.height.to((front + back) / 2, dt);
     const breath = 0.0022 * S * Math.sin(this.t * 1.9);
     const root = v3.set(this.x - shift.x, this.y - this.sink + bob + breath, this.z - shift.z);
-    root.y -= 0.032 * S * fleet;   // and it runs low
+    const crouch = this.crouch.to(w.crouch, dt), paw = this.paw.to(w.paw, dt);
+    root.y -= (0.018 * fleet + 0.045 * crouch) * S;   // and it runs low
     // it leans down a little to graze, and sits back on its haunches to look about
     pitch += -(this.def.stoop ?? 0.10) * graze + 0.62 * sit;
     const R0 = this.rot[0].setFromEuler(e1.set(roll, this.yaw + sway * 0.5, pitch, 'YZX'));
     v1.copy(this.at[0]); v1.y -= 0.02 * graze + (g.bound ? 0.045 : 0.12) * sit; v1.x += 0.0;
     this.pos[0].copy(v1.multiplyScalar(S)).applyQuaternion(q1.setFromEuler(e1.set(0, this.yaw, pitch * (1 - sit), 'YZX'))).add(root);
-    const arch = kind === 'bound' ? go * 0.42 * Math.sin(ph + 0.9) : 0.15 * fleet * Math.sin(ph + 0.9);
+    const arch = kind === 'bound' ? go * 0.42 * Math.sin(ph + 0.9) : -0.23 * round;
     this.turn('spine', -sway + clamp(this.spin * 0.10, -0.16, 0.16), arch * 0.5, 0); this.turn('chest', -sway * 0.6 + clamp(this.spin * 0.10, -0.16, 0.16), arch * 0.5 - 0.05 * graze, -bank * 0.5);
     this.follow(1); this.follow(2);
 
@@ -209,7 +219,7 @@ export class Walker extends Puppet {
       yawGoal = clamp(Math.atan2(-v1.z, v1.x), -2.2, 2.2); pitchGoal = clamp(Math.atan2(v1.y, Math.hypot(v1.x, v1.z)) + 0.18, -0.7, 0.6);
     } else { yawGoal += 0.10 * Math.sin(this.t * 0.37) + 0.05 * Math.sin(this.t * 0.91); }
     const ny = this.neckYaw.to(yawGoal * calm, dt, w.look ? 7.5 : 4), np = this.neckPitch.to(pitchGoal * calm, dt);
-    const low = (g.bound ? 0 : go) * (1 - alert) * (this.def.neckLow ?? 0.26) + 0.26 * fleet, nod = go * (kind === 'walk' ? 0.045 * Math.sin(ph * 2 + 2) : 0.015 * (1 - fleet) * Math.sin(ph * 2));
+    const low = (g.bound ? 0 : go) * (1 - alert) * (this.def.neckLow ?? 0.26) + 0.10 * fleet + 0.35 * crouch, nod = go * (kind === 'walk' ? 0.045 * Math.sin(ph * 2 + 2) : 0.015 * (1 - fleet) * Math.sin(ph * 2));
     // the neck reaches down in three places to bring the mouth to the snow
     const D = this.def.graze ?? [-1.02, -0.62, 0.20], browse = graze * (0.05 * Math.sin(this.t * 0.8) + 0.03 * Math.sin(this.t * 2.1));
     this.turn('neck1', ny * 0.30, D[0] * graze - low + nod + np * 0.2 + 0.10 * alert - pitch * 0.35 * (1 - graze), 0);
@@ -236,7 +246,7 @@ export class Walker extends Puppet {
     for (let k = 0; k < tails; k++) {
       const hang = this.def.tail ? this.def.tail(k, go, kind, sit) : 0;
       const ty = this.tailYaw[k].to(-this.spin * 0.22 + (go * 0.10 + 0.05 * (1 - go)) * Math.sin(ph - k * 0.9 + (1 - go) * this.t * 0.8), dt), tp = this.tailPitch[k].to(hang + go * 0.05 * (1 - fleet) * Math.sin(ph * 2 - k), dt);
-      this.turn('tail' + k, ty, tp - flag * (k ? 0.5 : 1.5), 0);
+      this.turn('tail' + k, ty, tp - flag * (k ? 0.5 : 1.5) - (k ? -0.07 * fleet * Math.cos(ph - 0.9 * TAU - k * 0.9) : 0.13 * round), 0);
       this.follow(this.names['tail' + k]);
     }
 
@@ -247,16 +257,21 @@ export class Walker extends Puppet {
   }
 
   leg(l, shift, R0, sit) {
-    const [i0, i1, i2, i3] = l.i, par = this.parent[i0], [L1, L2, L3] = l.L, S = this.size;
+    const [i0, i1, i2, i3] = l.i, par = this.parent[i0], [L1, L2, L3] = l.L, S = this.size, slide = this.def.gait.slide ?? 0;
     const H = this.pos[i0].copy(l.root).sub(this.at[par]).multiplyScalar(S).applyQuaternion(this.rot[par]).add(this.pos[par]);
     const D = this.pos[i3];
     D.set(l.p.x - shift.x, l.p.y + l.knuckle - this.sink, l.p.z - shift.z);
+    // the shoulder blade slides along the ribs, which lengthens the reach
+    if (slide) { v1.copy(X).applyQuaternion(R0); H.addScaledVector(v1, clamp(slide * (v1.dot(v2.subVectors(D, H)) - (l.home.x - l.root.x * S)), -0.04 * S, 0.04 * S) * (l.fore ? 1 : 0.5)); }
+    // one forefoot held up, in doubt
+    const held = l === this.legs[1] ? this.paw.x : 0;
+    if (held > 0.01) D.addScaledVector(Y, 0.075 * S * held).addScaledVector(v1.copy(X).applyQuaternion(R0), 0.022 * S * held);
     // a hare sitting up holds its forefeet off the ground
     if (sit > 0.02 && l.fore && this.def.gait.bound) D.lerp(v1.copy(l.root).add(v2.set(0.045, -0.085, 0)).sub(this.at[2]).multiplyScalar(S).applyQuaternion(this.rot[2]).add(this.pos[2]), smoothstep(0.1, 0.8, sit));
     const f = v1.copy(X).applyQuaternion(R0), HD = v2.subVectors(H, D);
     // the plane the leg bends in: n points to the right, up0 as near upright as the plane allows
     const n = _n.crossVectors(f, HD).normalize(), up0 = _u.copy(Y).addScaledVector(n, -n.y).normalize(), fw = _f.crossVectors(up0, n).normalize();
-    const lean = Math.atan2(HD.dot(fw), HD.dot(up0)) - l.lean0, swing = l.q < 1 ? Math.sin(Math.PI * Math.min(1, l.q * 1.15)) : 0;
+    const lean = Math.atan2(HD.dot(fw), HD.dot(up0)) - l.lean0, swing = Math.max(l.q < 1 ? Math.sin(Math.PI * Math.min(1, l.q * 1.15)) : 0, 0.9 * held);
     const bound = this.def.gait.bound;
     const tilt = l.fore ? l.tilt0 + lean * 0.85 + swing * 0.95 : l.tilt0 + lean * (bound ? 0.5 : 0.8) - swing * (bound ? -0.5 : 0.30);
     const Cc = this.pos[i2].copy(D).addScaledVector(up0, Math.cos(tilt) * L3).addScaledVector(fw, Math.sin(tilt) * L3);
@@ -284,58 +299,90 @@ export class Walker extends Puppet {
 }
 const _n = new THREE.Vector3(), _u = new THREE.Vector3(), _f = new THREE.Vector3(), _c = new THREE.Vector3(), _p = new THREE.Vector3(), _d = new THREE.Vector3(), _t = new THREE.Vector3();
 
-/* ---- the owl: it sits and turns its head, and may fly off ---- */
+/* ---- the owl: it sits and turns its head, and may fly off ----
+   In flight the wings beat deep and slowly. They go down stretched out, turned a little nose down,
+   and forward; the stroke starts at the shoulder and runs out to the tip, which bends up under the
+   load. They come up quicker, elbow first, with the wrist folded and the tip trailing. The body
+   rises on each downstroke and sinks on the way up, while the head stays level. */
+const LEAN = 1.18;             // how far the body tips forward to fly
 export class Owl extends Puppet {
   constructor(def, body, mat, shadeMat, { size = 1, r }) {
     super(def, body, mat, shadeMat, size);
     this.r = r; this.t = r() * 50;
     this.x = this.y = this.z = 0; this.yaw = 0;
-    this.want = { look: null, tilt: 0, hoot: 0 };
-    this.headYaw = new Spring(0, 9); this.headPitch = new Spring(0, 9); this.tilt = new Spring(0, 7); this.puff = new Spring(0, 6); this.bob = new Spring(0, 8);
-    this.open = 0; this.pitch = 0; this.roll = 0; this.beat = 0; this.flap = 1;
-    this.blink = 0; this.nextBlink = 2; this.goal = 0; this.nextLook = 0;
+    this.want = { look: null, tilt: 0, hoot: 0, crouch: 0 };
+    this.headYaw = new Spring(0, 9); this.headPitch = new Spring(0, 9); this.tilt = new Spring(0, 7); this.puff = new Spring(0, 6); this.crouch = new Spring(0, 11); this.lids = new Spring(0.2, 5);
+    this.drowse = 0; this.nextDrowse = 0;
+    this.blink = 0; this.nextBlink = 2; this.facing = 0; this.nextLook = 0;
+    this.place(0, 0, 0, 0);
   }
-  place(x, y, z, yaw) { this.x = x; this.y = y; this.z = z; this.yaw = yaw; this.open = 0; this.pitch = this.roll = 0; }
+  place(x, y, z, yaw) { this.x = x; this.y = y; this.z = z; this.yaw = yaw; this.open = 0; this.pitch = this.roll = 0; this.beat = 0; this.flap = 1; this.rate = 2.6; this.crouch.x = this.crouch.v = 0; }
   update(dt, shift) {
     dt = Math.min(dt, 0.05); this.t += dt;
-    const w = this.want, N = this.names, S = this.size, o = smoothstep(0, 1, this.open), puff = this.puff.to(w.hoot, dt);
-    this.rot[0].setFromEuler(e1.set(this.roll, this.yaw, this.pitch - 1.18 * o - 0.22 * puff + 0.012 * Math.sin(this.t * 0.7), 'YZX'));
-    this.pos[0].set(this.x - shift.x, this.y + this.at[0].y * S, this.z - shift.z);
-    this.scl[0].set(1 + 0.10 * puff, 1 + 0.004 * Math.sin(this.t * 1.7), 1 + 0.07 * puff);
+    const w = this.want, N = this.names, S = this.size, o = smoothstep(0, 1, this.open), puff = this.puff.to(w.hoot, dt), low = this.crouch.to(w.crouch, dt);
+    // where the wings are in their beat: 1 at the top, -1 at the bottom. The way up is the shorter.
+    this.beat = (this.beat + dt * this.rate) % 1;
+    const DOWN = 0.57, F = this.flap, turn = (lag) => { const u = (this.beat - lag + 1) % 1; return u < DOWN ? Math.PI * u / DOWN : Math.PI * (1 + (u - DOWN) / (1 - DOWN)); };
+    const a0 = turn(0), a1 = turn(0.07), a2 = turn(0.13), push = Math.max(0, Math.sin(a0)), up = (a) => Math.max(0, -Math.sin(a));
+    const heave = o * F * (0.030 * Math.sin(a0 - 0.9)), nod = o * F * 0.07 * Math.sin(a0 - 0.4);
+
+    this.rot[0].setFromEuler(e1.set(this.roll, this.yaw, this.pitch - LEAN * o + nod - 0.22 * puff - 0.55 * low * (1 - o) + 0.012 * Math.sin(this.t * 0.7), 'YZX'));
+    this.pos[0].set(this.x - shift.x, this.y + (this.at[0].y - 0.022 * low * (1 - o) + heave) * S, this.z - shift.z);
+    this.scl[0].set(1 + 0.10 * puff - 0.17 * o, 1 + 0.004 * Math.sin(this.t * 1.7) + 0.07 * o, 1 + 0.07 * puff - 0.07 * o);   // drawn out long as it flies
     // it looks about in quick turns with long rests between them, and can look right behind it
     let pitchGoal = 0;
     if (w.look) {
       v1.set(w.look.x - shift.x, w.look.y, w.look.z - shift.z).sub(this.pos[1]);
       const flat = Math.atan2(-v1.z, v1.x);
       const goal = clamp(turnTo(this.yaw, flat), -2.75, 2.75);
-      if (Math.abs(goal - this.goal) > 0.10) this.goal = goal;
+      if (Math.abs(goal - this.facing) > 0.10) this.facing = goal;
       pitchGoal = clamp(Math.atan2(v1.y, Math.hypot(v1.x, v1.z)), -0.95, 0.6);
-    } else if ((this.nextLook -= dt) < 0) { this.nextLook = 1.5 + 5 * this.r(); this.goal = (this.r() - 0.5) * 3.2; this.idlePitch = (this.r() - 0.6) * 0.4; }
+    } else if ((this.nextLook -= dt) < 0) { this.nextLook = 1.5 + 5 * this.r(); this.facing = (this.r() - 0.5) * 3.2; this.idlePitch = (this.r() - 0.6) * 0.4; }
     if (!w.look) pitchGoal = this.idlePitch ?? 0;
-    const hy = this.headYaw.to(this.goal * (1 - o), dt), hp = this.headPitch.to(pitchGoal * (1 - o), dt);
-    this.own[1].setFromEuler(e1.set(this.tilt.to(w.tilt, dt), hy, hp * 0.9 + 1.0 * o + 0.10 * puff, 'YZX'));
+    const fly = Math.max(o, low), hy = this.headYaw.to(this.facing * (1 - fly), dt), hp = this.headPitch.to(pitchGoal * (1 - fly), dt);
+    this.own[1].setFromEuler(e1.set(this.tilt.to(w.tilt, dt) - this.roll * 0.7 * o, hy, hp * 0.9 + 1.02 * o - nod + 0.42 * low * (1 - o) + 0.10 * puff, 'YZX'));
     this.follow(1);
-    this.pos[1].y -= 0.012 * S * puff;
+    this.pos[1].y -= (0.012 * puff + heave * 0.45) * S;
+    if (o > 0) this.pos[1].addScaledVector(v1.copy(Y).applyQuaternion(this.rot[0]), 0.066 * o * S);   // and stretched forward, clear of the shoulders, as it flies
     this.nextBlink -= dt;
     if (this.nextBlink < 0) { this.blink = 1; this.nextBlink = 2 + 6 * this.r(); }
     this.blink = Math.max(0, this.blink - dt / 0.26);
-    this.scl[N.eyes].set(1, Math.max(0.06, 1 - 0.94 * Math.sin(Math.PI * this.blink) - 0.6 * puff), 1);
-    this.turn('tail', 0, 0.15 * o, 0); this.turn('footR', 0, -1.2 * o, 0); this.turn('footL', 0, -1.2 * o, 0); this.turn('foldR', 0, 0, 0); this.turn('foldL', 0, 0, 0);
-    // The wings are drawn in the body's own frame, which is upright, so opening them lays them along the back.
-    this.beat += dt * (1.4 + 2.0 * this.flap);
-    const b = Math.sin(this.beat * TAU) * this.flap, late = Math.sin(this.beat * TAU - 0.9) * this.flap;
-    for (const s of ['R', 'L']) {
-      const g = s === 'R' ? 1 : -1;
-      // -1.18 undoes the lean of the body, so that they lie level
-      this.own[N['wing' + s]].setFromEuler(e1.set(g * -(0.10 + 0.62 * b) , g * -0.05, 1.18 * o - 0.12 * late, 'ZYX'));
-      this.own[N['hand' + s]].setFromEuler(e1.set(g * -(0.04 + 0.5 * late), g * 0.10, 0, 'YZX'));
-      this.scl[N['fold' + s]].setScalar(1 - 0.7 * o);
-      const k = Math.max(0.001, smoothstep(0.0, 0.7, this.open));
-      this.scl[N['wing' + s]].setScalar(k); this.scl[N['hand' + s]].setScalar(k);
+    // Its lids hang half over its eyes, now more and now less. They lift a little when someone comes
+    // near and when it flies, and close as it blinks and while it hoots.
+    if ((this.nextDrowse -= dt) < 0) { this.nextDrowse = 3 + 6 * this.r(); this.drowse = this.r() < 0.25 ? 0.05 : 0.28 + 0.16 * this.r(); }
+    const lid = this.lids.to(Math.max(fly * 0.42, w.look ? 0.26 + 0.10 * smoothstep(16, 6, this.far ?? 99) + 0.4 * this.drowse : this.drowse), dt) * (1 - puff) - 0.55 * puff, shut0 = Math.sin(Math.PI * this.blink), lift0 = lerp(lid, -1.15, shut0);
+    this.turn('lidR', 0, lift0, -0.07 * (1 - shut0)); this.turn('lidL', 0, lift0, 0.07 * (1 - shut0));
+    // the tail opens into a fan, and tips with each beat and into each turn
+    this.turn('tail', -this.roll * 0.25 * o, 0.10 * o + 0.12 * o * F * Math.sin(a0 + 0.6), this.roll * 0.35 * o); this.scl[N.tail].set(1, 1 + 0.35 * o, 1 + 0.7 * o);
+    this.turn('footR', 0, -1.3 * o, 0); this.turn('footL', 0, -1.3 * o, 0); this.turn('foldR', 0, 0, 0); this.turn('foldL', 0, 0, 0);
+    for (const n of ['eyes', 'lidR', 'lidL', 'tail', 'footR', 'footL', 'foldR', 'foldL', 'wingR', 'wingL']) this.follow(N[n]);
+
+    // The wings are drawn in the body's own frame, which is upright, and LEAN lays them level again.
+    // They unfold from along the sides: swung forward from the shoulder while the wrist straightens.
+    const out = smoothstep(0.05, 0.95, this.open), shut = 1 - out, glide = 1 - F, sway = 0.02 * Math.sin(this.t * 2.3) * glide;
+    for (const [s, g] of [['R', 1], ['L', -1]]) {
+      const i = N['wing' + s], j = N['fore' + s], k = N['hand' + s];
+      this.scl[N['fold' + s]].setScalar(1 - 0.72 * smoothstep(0, 0.5, this.open));
+      const size = this.open > 0 ? 1 : 0.001;
+      this.scl[i].set(lerp(0.45, 1, out) * size, size, lerp(0.35, 1, out) * size);
+      this.scl[j].set(lerp(0.45, 1, out) * size, size, lerp(0.35, 1 - 0.10 * F * up(a1), out) * size);
+      this.scl[k].set(lerp(0.45, 1, out) * size, size, lerp(0.35, 1 - 0.16 * F * up(a2), out) * size);
+      // the shoulder: raised and lowered, drawn back or forward, and turned about its length
+      const lift = out * (0.16 * glide + 0.10 * F + 0.86 * F * Math.cos(a0) + 0.18 * F * up(a0)) + sway - 0.35 * shut;
+      hinge(this.own[i], LEAN * o, g, lift, 1.25 * shut + F * (0.14 * Math.cos(a0) + 0.24 * up(a0)), F * (0.30 * up(a0) - 0.20 * push));
+      hinge(this.own[j], 0, g, out * (-0.05 * glide + F * (0.20 * Math.cos(a1) - 0.42 * up(a1))), -0.30 * shut - 0.22 * F * up(a1), F * (0.12 * up(a1) - 0.08 * push));
+      hinge(this.own[k], 0, g, out * (-0.10 * glide + F * (0.34 * Math.max(0, Math.sin(a2)) - 0.72 * up(a2)) + 0.16 * F * Math.cos(a2)), 1.0 * shut + 0.10 * glide + F * (0.62 * up(a2) - 0.06), F * (0.22 * up(a2) - 0.14 * push));
+      this.rot[i].copy(this.rot[0]).multiply(this.own[i]);
+      for (const [c, p] of [[j, i], [k, j]]) {
+        this.rot[c].copy(this.rot[p]).multiply(this.own[c]);
+        this.pos[c].copy(this.at[c]).sub(this.at[p]).multiply(this.scl[p]).multiplyScalar(S).applyQuaternion(this.rot[p]).add(this.pos[p]);
+      }
     }
-    for (const n of ['eyes', 'tail', 'footR', 'footL', 'foldR', 'foldL', 'wingR', 'wingL', 'handR', 'handL']) this.follow(N[n]);
-    // the hands ride at the ends of wings that are still opening
-    for (const s of ['R', 'L']) this.pos[N['hand' + s]].sub(this.pos[N['wing' + s]]).multiplyScalar(this.scl[N['wing' + s]].x).add(this.pos[N['wing' + s]]);
     this.commit();
   }
+}
+// A joint of a wing: `lean` tips the whole wing about the line between the shoulders, then it is
+// raised, swept back and twisted, front edge up. g is 1 for the right wing and -1 for the left.
+function hinge(q, lean, g, up, back, twist) {
+  q.setFromAxisAngle(Z, lean).multiply(q2.setFromAxisAngle(X, -g * up)).multiply(q2.setFromAxisAngle(Y, -g * back)).multiply(q2.setFromAxisAngle(Z, twist));
 }

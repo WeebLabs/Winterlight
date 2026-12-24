@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { cone, tube, HARD } from './beast.js';
-import { hash2, noise2, smoothstep, clamp } from '../util.js';
+import { hash2, noise2, smoothstep, clamp, lerp } from '../util.js';
 
 /*
   The animals: a fox, deer, a mountain hare in its white winter coat, and an owl. Each is a skeleton
@@ -123,25 +123,28 @@ export function deer(stag = false) {
   };
 }
 
-/* ---- the fox ---- */
+/* ---- the fox ----
+   Long and low: its body, with the fur, is about as deep as the legs show below it, and it is half
+   as long again as it is high. */
 export function fox() {
-  const F = [[0.150, 0.315, 0.038], [0.143, 0.205, 0.042], [0.166, 0.088, 0.037], [0.166, 0.022, 0.036]];
-  const H = [[-0.185, 0.310, 0.035], [-0.125, 0.212, 0.046], [-0.232, 0.120, 0.039], [-0.212, 0.022, 0.037]];
+  const HX = -0.012, HY = -0.050;   // the head is shaped by itself, and set this much farther back and down
+  const F = [[0.150, 0.262, 0.040], [0.136, 0.168, 0.043], [0.161, 0.077, 0.037], [0.161, 0.022, 0.036]];
+  const H = [[-0.183, 0.258, 0.036], [-0.120, 0.172, 0.048], [-0.226, 0.098, 0.040], [-0.206, 0.022, 0.037]];
   const bones = skeleton({
-    hip: [-0.17, 0.31, 0], mid: [-0.02, 0.31, 0], chest: [0.08, 0.31, 0], neck1: [0.17, 0.33, 0], neck2: [0.242, 0.385, 0], head: [0.300, 0.428, 0],
-    eye: [0.371, 0.446], ear: [0.300, 0.476, 0.030], tail: [[-0.25, 0.325, 0], [-0.35, 0.300, 0], [-0.46, 0.275, 0], [-0.57, 0.262, 0]], legs: { f: F, h: H },
+    hip: [-0.17, 0.262, 0], mid: [-0.02, 0.270, 0], chest: [0.08, 0.264, 0], neck1: [0.165, 0.282, 0], neck2: [0.232, 0.335, 0], head: [0.300 + HX, 0.428 + HY, 0],
+    eye: [0.371 + HX, 0.446 + HY], ear: [0.300 + HX, 0.476 + HY, 0.030], tail: [[-0.25, 0.276, 0], [-0.35, 0.252, 0], [-0.46, 0.228, 0], [-0.57, 0.214, 0]], legs: { f: F, h: H },
   });
   const orange = C('#c78a58'), rust = C('#a3683f'), grey = C('#a89482'), white = C('#efe8dc'), black = C('#120d0b'), cream = C('#dcc4a4');
   const coat = (p, n, o) => {
     const [x, y, z] = p;
-    mix(o.col, orange, rust, 0.9 * smoothstep(0.35, 0.95, n[1]) * smoothstep(0.30, 0.36, y) + 0.12 * speck(p, 22, 4));
+    mix(o.col, orange, rust, 0.9 * smoothstep(0.35, 0.95, n[1]) * smoothstep(0.25, 0.31, y) + 0.12 * speck(p, 22, 4));
     o.col.lerp(grey, 0.38 * smoothstep(-0.02, -0.2, x) * smoothstep(0.9, 0.2, n[1]) * (0.6 + 0.5 * speck(p, 30, 8)));
     // white from the throat down the chest, fading along the belly
     o.col.lerp(white, 0.95 * smoothstep(0.35, 0.75, -n[1] * 0.75 + n[0] * 0.75 - 6 * Math.max(0, Math.abs(z) - 0.028)) * smoothstep(0.08, 0.17, x) + 0.6 * smoothstep(0.45, 0.9, -n[1]) * smoothstep(0.2, -0.1, x));
     o.len = 0.034 + 0.016 * smoothstep(0.08, 0.2, x) - 0.010 * smoothstep(0.2, 0.8, n[1]); o.comb = x > 0.17 ? [-0.8, -0.8, 0] : [-1, -0.35, 0];
   };
   const headCoat = (p, n, o) => {
-    const [x, y, z] = p, side = Math.abs(z);
+    const x = p[0] - HX, y = p[1] - HY, z = p[2], side = Math.abs(z);
     mix(o.col, orange, rust, 0.45 * smoothstep(0.4, 1, n[1]) * smoothstep(0.40, 0.33, x));
     // white cheeks, lips and chin, a dark line from the eye down the muzzle, a black nose
     const low = 0.4335 - 0.17 * (x - 0.33);
@@ -154,36 +157,36 @@ export function fox() {
     if (x < 0.285) { coat(p, n, o); o.len = 0.036; }
   };
   const legCoat = (fore) => (p, n, o) => {
-    const y = p[1], top = fore ? 0.175 : 0.125;
+    const y = p[1], top = fore ? 0.140 : 0.098;
     mix(o.col, orange, black, 0.94 * smoothstep(top + 0.03, top - 0.03, y + 0.015 * speck(p, 40, 6) + (fore ? 0 : 0.03 * n[0])));
-    o.len = 0.0045 + 0.020 * smoothstep(0.12, 0.23, y); o.comb = [-0.35, -1, 0];
+    o.len = 0.0045 + 0.022 * smoothstep(0.09, 0.18, y); o.comb = [-0.35, -1, 0];
   };
   const k = cone, limb = (J, fore) => {
     const [, b, c, d] = J, n = (i) => (fore ? 'f' : 'h') + i + 'R';
     return [
-      ...(fore ? [k([0.158, 0.255, 0.041], b, 0.0205, 0.0165, n(0)), k(b, [c[0], c[1] + 0.02, c[2]], 0.0160, 0.0105, n(1)), k([c[0], c[1] + 0.02, c[2]], c, 0.0105, 0.0108, [n(1), n(2)])]
-        : [k([-0.148, 0.250, 0.041], b, 0.029, 0.022, n(0)), k(b, [-0.205, 0.15, 0.041], 0.0205, 0.0115, n(1)), k([-0.205, 0.15, 0.041], c, 0.0115, 0.0105, n(1)), k([-0.180, 0.20, 0.043], [-0.243, 0.134, 0.039], 0.010, 0.0085, n(1)), k([c[0] - 0.006, c[1] + 0.008, c[2]], [c[0], c[1] - 0.012, c[2]], 0.0125, 0.012, [n(1), n(2)])]),
-      k(c, d, 0.0098, 0.0095, n(2)), k(d, [d[0] + 0.008, 0.018, d[2]], 0.0125, 0.0145, [n(2), n(3)]), k([d[0] + 0.004, 0.0155, d[2] + 0.004], [d[0] + 0.028, 0.0125, d[2] + 0.004], 0.0155, 0.0115, n(3)), k([d[0] + 0.004, 0.0155, d[2] - 0.005], [d[0] + 0.027, 0.0125, d[2] - 0.005], 0.0155, 0.0115, n(3)),
+      ...(fore ? [k([0.151, 0.212, 0.042], b, 0.0215, 0.0175, n(0)), k(b, [c[0], c[1] + 0.018, c[2]], 0.0168, 0.0108, n(1)), k([c[0], c[1] + 0.018, c[2]], c, 0.0105, 0.0108, [n(1), n(2)])]
+        : [k([-0.146, 0.206, 0.043], b, 0.031, 0.0235, n(0)), k(b, [-0.202, 0.124, 0.042], 0.0215, 0.0118, n(1)), k([-0.202, 0.124, 0.042], c, 0.0118, 0.0105, n(1)), k([-0.176, 0.162, 0.045], [-0.237, 0.110, 0.040], 0.010, 0.0085, n(1)), k([c[0] - 0.006, c[1] + 0.008, c[2]], [c[0], c[1] - 0.012, c[2]], 0.0125, 0.012, [n(1), n(2)])]),
+      k(c, d, 0.0098, 0.0095, n(2)), k(d, [d[0] + 0.007, 0.016, d[2]], 0.0105, 0.0118, [n(2), n(3)]), k([d[0] + 0.004, 0.0130, d[2] + 0.004], [d[0] + 0.025, 0.0105, d[2] + 0.004], 0.0125, 0.0095, n(3)), k([d[0] + 0.004, 0.0130, d[2] - 0.004], [d[0] + 0.024, 0.0105, d[2] - 0.004], 0.0125, 0.0095, n(3)),
     ];
   };
   const earIn = C('#d8c6ae'), earBack = C('#14100e');
   return {
-    bones, hair: 230, size: 1.1,
+    bones, hair: 230, size: 1.14,
     parts: [
       { blend: 0.050, cell: 0.0115, soft: 0.016, shells: 11, paint: coat, cones: [
         // one line from the rump to the nape
-        ...tube([[-0.205, 0.314, 0, 0.040, 'pelvis'], [-0.15, 0.321, 0, 0.044, 'pelvis'], [-0.05, 0.322, 0, 0.041, 'spine'], [0.05, 0.315, 0, 0.044, 'spine'], [0.12, 0.312, 0, 0.049, 'chest'], [0.178, 0.332, 0, 0.044, 'chest'], [0.242, 0.387, 0, 0.034, 'neck1'], [0.295, 0.424, 0, 0.033, 'neck2']], { flat: 0.88 }),
-        k([0.04, 0.292, 0], [0.13, 0.284, 0], 0.028, 0.036, ['spine', 'chest'], { flat: 0.85 }),
-        k([0.125, 0.332, 0.026], [0.164, 0.268, 0.036], 0.024, 0.023, ['chest', 'f0R']), k([0.164, 0.265, 0.038], [0.150, 0.228, 0.041], 0.022, 0.018, 'f0R'), k([-0.19, 0.308, 0.027], [-0.138, 0.232, 0.042], 0.033, 0.025, ['pelvis', 'h0R']),
+        ...tube([[-0.205, 0.264, 0, 0.043, 'pelvis'], [-0.15, 0.270, 0, 0.048, 'pelvis'], [-0.05, 0.272, 0, 0.046, 'spine'], [0.04, 0.264, 0, 0.049, 'spine'], [0.115, 0.258, 0, 0.054, 'chest'], [0.170, 0.279, 0, 0.047, 'chest'], [0.232, 0.334, 0, 0.036, 'neck1'], [0.283, 0.374, 0, 0.033, 'neck2']], { flat: 0.87 }),
+        k([0.03, 0.238, 0], [0.125, 0.228, 0], 0.032, 0.037, ['spine', 'chest'], { flat: 0.85 }),
+        k([0.125, 0.280, 0.028], [0.155, 0.216, 0.039], 0.026, 0.025, ['chest', 'f0R']), k([0.155, 0.214, 0.040], [0.140, 0.184, 0.043], 0.024, 0.019, 'f0R'), k([-0.188, 0.256, 0.029], [-0.133, 0.190, 0.044], 0.038, 0.028, ['pelvis', 'h0R']),
       ] },
       { blend: 0.013, cell: 0.0062, soft: 0.008, shells: 8, paint: headCoat, cones: [
-        k([0.275, 0.408, 0], [0.297, 0.427, 0], 0.043, 0.041, 'neck2'), k([0.308, 0.444, 0], [0.342, 0.441, 0], 0.041, 0.035, 'head'), k([0.314, 0.420, 0.024], [0.336, 0.418, 0.022], 0.027, 0.020, 'head'),
-        k([0.352, 0.434, 0], [0.427, 0.4165, 0], 0.0235, 0.0112, 'head', { flat: 0.95 }), k([0.427, 0.4165, 0], [0.4405, 0.4155, 0], 0.0108, 0.0085, 'head'), k([0.352, 0.4165, 0], [0.418, 0.4045, 0], 0.0145, 0.0075, 'head'), k([0.360, 0.457, 0.018], [0.374, 0.453, 0.019], 0.0095, 0.0075, 'head'),
+        ...[k([0.275, 0.408, 0], [0.297, 0.427, 0], 0.043, 0.041, 'neck2'), k([0.308, 0.444, 0], [0.342, 0.441, 0], 0.041, 0.035, 'head'), k([0.314, 0.420, 0.024], [0.336, 0.418, 0.022], 0.027, 0.020, 'head'),
+        k([0.352, 0.434, 0], [0.427, 0.4165, 0], 0.0235, 0.0112, 'head', { flat: 0.95 }), k([0.427, 0.4165, 0], [0.4405, 0.4155, 0], 0.0108, 0.0085, 'head'), k([0.352, 0.4165, 0], [0.418, 0.4045, 0], 0.0145, 0.0075, 'head'), k([0.360, 0.457, 0.018], [0.374, 0.453, 0.019], 0.0095, 0.0075, 'head')].map((q) => ({ ...q, a: [q.a[0] + HX, q.a[1] + HY, q.a[2]], b: [q.b[0] + HX, q.b[1] + HY, q.b[2]] })),
       ] },
       { lone: true, blend: 0.010, cell: 0.0062, soft: 0.008, shells: 4, paint: legCoat(true), cones: limb(F, true) },
       { lone: true, blend: 0.010, cell: 0.0062, soft: 0.008, shells: 4, paint: legCoat(false), cones: limb(H, false) },
       { blend: 0.03, cell: 0.0125, soft: 0.03, shells: 11, cones: [
-...tube([[-0.225, 0.325, 0, 0.014, 'pelvis'], [-0.35, 0.300, 0, 0.022, 'tail0'], [-0.46, 0.275, 0, 0.031, 'tail1'], [-0.57, 0.262, 0, 0.030, 'tail2'], [-0.665, 0.258, 0, 0.008, 'tail3']]),
+...tube([[-0.225, 0.274, 0, 0.016, 'pelvis'], [-0.35, 0.252, 0, 0.025, 'tail0'], [-0.46, 0.228, 0, 0.034, 'tail1'], [-0.57, 0.214, 0, 0.033, 'tail2'], [-0.665, 0.208, 0, 0.009, 'tail3']]),
       ], paint: (p, n, o) => {
         const x = p[0] + 0.012 * speck(p, 30, 7);
         mix(o.col, orange, rust, 0.6 * smoothstep(0, 1, n[1])); o.col.lerp(black, 0.35 * smoothstep(0.1, 0.9, speck(p, 26, 9) + 0.3 * n[1])); o.col.lerp(cream, 0.3 * smoothstep(0.2, 0.9, -n[1]));
@@ -191,9 +194,14 @@ export function fox() {
         o.len = (0.024 + 0.032 * smoothstep(-0.27, -0.42, p[0])) * (1 - 0.55 * smoothstep(-0.60, -0.67, p[0])); o.comb = [-1, -0.05, 0];
       } },
     ],
-    eyes: [{ at: [0.3745, 0.4455, 0.0215], r: 0.0068, bone: 'eyes', col: '#5a3208' }],
-    leaves: [{ base: [0.302, 0.470, 0.027], dir: [-0.10, 0.95, 0.30], face: [0.93, 0.10, 0.36], len: 0.088, wide: 0.060, cup: 0.65, thick: 0.005, bone: 'earR', fur: 0.006, shells: 4, shape: (u) => (1 - u) ** 0.72 * (0.85 + 0.35 * u), paint: (u, x, f, c) => { if (f > 0) mix(c, earIn, orange, 0.7 * smoothstep(0.7, 1, Math.abs(x)) + 0.2 * u); else mix(c, orange, earBack, smoothstep(0.12, 0.35, u)); } }],
-    legs: { f: F, h: H }, gait: { walk: 0.62, trot: 0.92, run: 1.55, lift: 0.05, sink: 0.024, trotAt: 1.1, runAt: 2.3 },
+    eyes: [{ at: [0.3745 + HX, 0.4455 + HY, 0.0215], r: 0.0068, bone: 'eyes', col: '#5a3208' }],
+    leaves: [{ base: [0.302 + HX, 0.470 + HY, 0.027], dir: [-0.10, 0.95, 0.30], face: [0.93, 0.10, 0.36], len: 0.088, wide: 0.060, cup: 0.65, thick: 0.005, bone: 'earR', fur: 0.006, shells: 4, shape: (u) => (1 - u) ** 0.72 * (0.85 + 0.35 * u), paint: (u, x, f, c) => { if (f > 0) mix(c, earIn, orange, 0.7 * smoothstep(0.7, 1, Math.abs(x)) + 0.2 * u); else mix(c, orange, earBack, smoothstep(0.12, 0.35, u)); } }],
+    legs: { f: F, h: H },
+    // It goes with its head low and the brush hanging, the tip turned up a little; the faster, the
+    // straighter behind it. The strides are such that at a walk and at a trot each hind foot comes
+    // down in the print of the forefoot, and the feet are set almost in one line.
+    neckLow: 0.60, tail: (n, go, kind, sit) => (kind === 'run' ? [-0.10, -0.02, 0, 0] : kind === 'trot' ? [0.26, 0.04, -0.05, -0.07] : [0.34, 0.10, -0.12, -0.24])[n] - 0.3 * sit * (n === 0 ? 1 : 0),
+    gait: { walk: 0.46, trot: 0.78, run: 1.34, lift: 0.042, sink: 0.022, trotAt: 1.1, runAt: 2.3, narrow: 0.6, slide: 0.24 },
   };
 }
 
@@ -231,55 +239,104 @@ export function hare() {
   };
 }
 
-/* ---- the owl: a snowy owl, round and downy, with a few dark flecks on its back. It stands on y = 0 ---- */
+/* ---- the owl: a snowy owl, round and downy, barred on its back. It stands on y = 0 ----
+   From behind, a round head sits on broad shoulders, and the folded wings cover the back, meet
+   along the middle and cross over a short, blunt tail. */
 export function owl() {
-  const bones = [['body', [0, 0.05, 0]], ['head', [0.0, 0.300, 0], 'body'], ['eyes', [0.082, 0.376, 0], 'head'], ['tail', [-0.085, 0.09, 0], 'body'], ['footR', [0.018, 0.045, 0.040], 'body'], ['footL', [0.018, 0.045, -0.040], 'body'],
-    ['foldR', [0.0, 0.27, 0.095], 'body'], ['foldL', [0.0, 0.27, -0.095], 'body'], ['wingR', [0.015, 0.275, 0.06], 'body'], ['wingL', [0.015, 0.275, -0.06], 'body'], ['handR', [0.015, 0.275, 0.30], 'wingR'], ['handL', [0.015, 0.275, -0.30], 'wingL']].map(([name, at, parent]) => ({ name, at, parent }));
+  const EYE_AT = [0.0735, 0.374, 0.0425];
+  const pairs = (n, [x, y, z], parent) => [[n + 'R', [x, y, z], parent[1] ? parent[0] + 'R' : parent[0]], [n + 'L', [x, y, -z], parent[1] ? parent[0] + 'L' : parent[0]]];
+  const bones = [['body', [0, 0.05, 0]], ['head', [0.0, 0.300, 0], 'body'], ['eyes', [0.082, 0.374, 0], 'head'], ['tail', [-0.085, 0.07, 0], 'body'], ...pairs('foot', [0.018, 0.045, 0.040], ['body']), ...pairs('fold', [-0.005, 0.285, 0.080], ['body']),
+    // the open wing: shoulder, elbow and wrist
+    ...pairs('wing', [-0.005, 0.275, 0.045], ['body']), ...pairs('fore', [-0.020, 0.275, 0.170], ['wing', 1]), ...pairs('hand', [0.030, 0.275, 0.320], ['fore', 1]), ...pairs('lid', EYE_AT, ['head'])].map(([name, at, parent]) => ({ name, at, parent }));
+  const ix = (n) => bones.findIndex((b) => b.name === n);
   const white = C('#f3f4f6'), grey = C('#c9ccd2'), cream = C('#e6dfd2'), dark = C('#3a3634'), black = C('#0d0b0a'), k = cone;
-  // flecks in staggered rows, u and v metres across and up; `many` of the places for one have one
-  const flecks = (u, v, many, seed, du = 0.030, dv = 0.026) => {
-    const j = Math.floor(v / dv), x = u / du + (j & 1) * 0.5, i = Math.floor(x), h = (n) => hash2(i * 5 + n, j, seed);
-    if (h(0) > many) return 0;
-    return smoothstep(1, 0.55, Math.hypot((x - i - 0.5 - 0.3 * (h(1) - 0.5)) * du / 0.0068, (v / dv - j - 0.5 - 0.3 * (h(2) - 0.5)) * dv / 0.0085));
+  // short bars in staggered rows, u and v metres across and up; `many` of the places for one have one
+  const flecks = (u, v, many, seed, du = 0.030, dv = 0.026, w = 0.0068, h = 0.0085) => {
+    const j = Math.floor(v / dv), x = u / du + (j & 1) * 0.5, i = Math.floor(x), r = (n) => hash2(i * 5 + n, j, seed);
+    if (r(0) > many) return 0;
+    return smoothstep(1, 0.55, Math.hypot((x - i - 0.5 - 0.3 * (r(1) - 0.5)) * du / w, (v / dv - j - 0.5 - 0.3 * (r(2) - 0.5)) * dv / h));
   };
+  const bars = (u, v, many, seed) => flecks(u, v, many, seed, 0.0235, 0.0205, 0.0088, 0.0050);
+  // the edges of the feathers, lying over each other in rows like tiles
+  const tiles = (u, v) => { const j = Math.floor(v / 0.0205), x = u / 0.0235 + (j & 1) * 0.5, c = x - Math.floor(x) - 0.5, e = v / 0.0205 - j - 1.4 * c * c; return smoothstep(0.42, 0.0, Math.abs(e)); };
   const down = (p, o) => mix(o.col, white, grey, 0.22 + 0.30 * speck(p, 16, 5));
   return {
     bones, hair: 230, size: 1.14,
     parts: [
-      { blend: 0.045, cell: 0.0088, soft: 0.02, shells: 9, cones: [
-        ...tube([[0.002, 0.125, 0, 0.088, 'body'], [0.006, 0.175, 0, 0.106, 'body'], [0.006, 0.235, 0, 0.106, 'body'], [0.002, 0.300, 0, 0.092, 'body'], [0.000, 0.345, 0, 0.074, 'body']]), k([0.018, 0.085, 0.036], [0.020, 0.052, 0.040], 0.034, 0.022, 'body'), k([-0.05, 0.13, 0], [-0.095, 0.04, 0], 0.054, 0.032, ['body', 'tail'], { flat: 1.2 }), k([-0.095, 0.04, 0], [-0.128, -0.055, 0], 0.024, 0.010, 'tail', { flat: 2.4 }),
+      { blend: 0.040, cell: 0.0088, soft: 0.02, shells: 9, cones: [
+        ...tube([[0.014, 0.115, 0, 0.084, 'body'], [0.014, 0.165, 0, 0.100, 'body'], [0.008, 0.225, 0, 0.106, 'body'], [-0.004, 0.283, 0, 0.096, 'body'], [-0.008, 0.330, 0, 0.074, 'body']], { flat: 1.12 }), k([0.018, 0.085, 0.036], [0.020, 0.052, 0.040], 0.034, 0.022, 'body'),
+        k([-0.040, 0.285, 0], [-0.094, 0.105, 0], 0.054, 0.040, 'body'), k([-0.030, 0.345, 0], [-0.042, 0.285, 0], 0.064, 0.060, 'body', { flat: 1.15 }),   // the mantle, between the wings
+        k([-0.045, 0.12, 0], [-0.100, 0.015, 0], 0.052, 0.030, ['body', 'tail'], { flat: 1.3 }), k([-0.100, 0.015, 0], [-0.146, -0.082, 0], 0.017, 0.0125, 'tail', { flat: 3.3 }),
       ], paint: (p, n, o) => {
         const [x, y, z] = p, back = smoothstep(0.25, -0.35, n[0]);
         down(p, o);
-        o.col.lerp(dark, 0.85 * back * flecks(Math.atan2(z, 0.02 - x) * 0.10, y, 0.42 * smoothstep(0.31, 0.24, y), 3));
+        const u = Math.atan2(z, 0.02 - x) * 0.125, v = y + 0.25 * x, rows = back * smoothstep(0.315, 0.28, v + 0.02) * smoothstep(0.05, 0.10, y);
+        o.col.lerp(grey, 0.75 * rows * tiles(u, v + 0.0085)); o.col.lerp(dark, 0.72 * bars(u, v, 0.78 * rows, 5));
         // the faintest bars low on the breast
         o.col.lerp(grey, 0.75 * (1 - back) * smoothstep(0.24, 0.16, y) * smoothstep(0.35, 0.8, Math.sin(y * 240 + 1.5 * speck(p, 20, 6)) * (0.5 + speck(p, 26, 7))));
-        if (y < 0.05 && x < -0.06) o.col.lerp(cream, 0.6);
-        o.len = 0.024 - 0.008 * back; o.comb = [-0.12, -1, 0];
+        o.len = 0.024 - 0.010 * back; o.comb = [-0.12, -1, 0];
+        // the tail: two broken bands across it
+        if (y < 0.03 && x < -0.07) { o.len = 0.007; o.col.lerp(dark, 0.6 * smoothstep(0.0, -0.02, y) * smoothstep(0.3, 0.8, Math.sin((y - 0.35 * x) * 190 + 2)) * smoothstep(0.30, 0.55, speck(p, 34, 8) + 0.25)); }
       } },
+      // The head: wider than it is high and long from front to back, low in the crown, its cheeks
+      // full. It runs into the shoulders without a neck. In front the brow slopes down between the
+      // eyes to a feathered muzzle, and the hooked beak comes out of that.
       { blend: 0.030, cell: 0.0070, soft: 0.01, shells: 7, cones: [
-        ...tube([[0.000, 0.305, 0, 0.082, 'head'], [-0.002, 0.345, 0, 0.086, 'head'], [0.000, 0.374, 0, 0.085, 'head']], { flat: 1.10 }), k([0.044, 0.370, 0.034], [0.046, 0.362, 0.034], 0.039, 0.038, 'head'), k([0.050, 0.338, 0], [0.052, 0.332, 0], 0.032, 0.030, 'head'),
-        k([0.082, 0.358, 0], [0.095, 0.341, 0], 0.0085, 0.0034, 'head', { flat: 0.8 }),
+        k([-0.018, 0.364, 0], [0.014, 0.366, 0], 0.079, 0.073, 'head', { flat: 1.18 }), k([-0.016, 0.340, 0], [-0.014, 0.300, 0], 0.082, 0.084, 'head', { flat: 1.15 }),
+        k([0.012, 0.340, 0.034], [0.022, 0.328, 0.028], 0.056, 0.048, 'head'),                 // the cheeks
+        k([0.036, 0.374, 0.038], [0.038, 0.360, 0.036], 0.0400, 0.0400, 'head'),               // the flat of the face about each eye
+        k([0.050, 0.390, 0.016], [0.044, 0.394, 0.046], 0.0230, 0.0170, 'head'),               // the brow
+        k([0.052, 0.384, 0], [0.0965, 0.359, 0], 0.0270, 0.0165, 'head'), k([0.070, 0.352, 0.010], [0.088, 0.344, 0.009], 0.0190, 0.0130, 'head'),   // the muzzle
       ], paint: (p, n, o) => {
-        const [x, y, z] = p, a = Math.abs(z), eye = Math.hypot(y - 0.376, a - 0.038);
+        const [x, y, z] = p, a = Math.abs(z), eye = Math.hypot((y - 0.374) * 1.05, a - 0.0425);
         down(p, o);
-        o.col.lerp(dark, 0.55 * smoothstep(0.03, -0.01, x) * flecks(Math.atan2(z, 0.01 - x) * 0.08, y + x * 0.4, 0.22, 9));
+        // dark flecks over the crown and down the nape
+        const top = smoothstep(0.385, 0.425, y) * smoothstep(0.075, 0.045, x);
+        o.col.lerp(dark, 0.95 * top * flecks(z, x, 0.75, 9, 0.0200, 0.0220, 0.0066, 0.0092) + 0.9 * (1 - top) * smoothstep(0.02, -0.02, x) * smoothstep(0.31, 0.34, y) * flecks(Math.atan2(z, 0.01 - x) * 0.09, y, 0.6, 9, 0.0235, 0.0215, 0.0070, 0.0080));
         // round each eye the feathers lie short and fan outward, inside a soft grey rim
-        const face = smoothstep(0.015, 0.045, x);
+        const face = smoothstep(0.015, 0.045, x), nose = Math.hypot((y - 0.352) * 0.8, a * 1.3);
         o.col.lerp(grey, 0.5 * face * smoothstep(0.046, 0.054, eye) * smoothstep(0.066, 0.058, eye));
-        o.col.lerp(dark, 0.8 * face * smoothstep(0.0215, 0.0185, eye));
-        o.len = 0.015 - 0.010 * face * smoothstep(0.050, 0.022, eye); o.len *= smoothstep(0.004, 0.022, Math.hypot(y - 0.352, a * 1.2) * face + 0.022 * (1 - face)); if (eye < 0.0205) o.len = 0; o.comb = [-0.8 + 0.5 * face, (y - 0.376) * 9 * face - 0.5, (z - Math.sign(z) * 0.038) * 9 * face];
-        if (a < 0.0075 && x > 0.0880 && y < 0.360) { o.kind = HARD; o.col.copy(black); o.len = 0; }
+        o.col.lerp(dark, 0.8 * face * smoothstep(0.0188, 0.0162, eye));
+        o.len = 0.013 - 0.007 * face * smoothstep(0.050, 0.020, eye) - 0.006 * smoothstep(0.38, 0.42, y) - 0.004 * smoothstep(0.02, -0.02, x); if (x > 0.075) o.len = lerp(o.len, 0.011, smoothstep(0.03, 0.02, nose));
+        if (eye < 0.0178) o.len = 0;
+        o.comb = [-0.8 + 0.5 * face, (y - 0.374) * 9 * face - 0.5, (z - Math.sign(z) * 0.0425) * 9 * face];
+        if (face > 0 && nose < 0.035) { const q = smoothstep(0.035, 0.02, nose) * smoothstep(0.06, 0.075, x); o.comb = o.comb.map((c, i) => c * (1 - q) + [0.9, -0.55, Math.sign(z) * 0.5][i] * q); }   // the bristles lie forward, about the beak
       } },
-      { lone: true, blend: 0.02, cell: 0.0062, soft: 0.02, shells: 5, cones: [...tube([[0.012, 0.262, 0.090, 0.034, 'foldR'], [-0.012, 0.200, 0.104, 0.044, 'foldR'], [-0.045, 0.115, 0.090, 0.036, 'foldR'], [-0.092, 0.025, 0.045, 0.012, 'foldR']], { flat: 0.5 })], paint: (p, n, o) => {
-        down(p, o); o.col.lerp(dark, 0.9 * flecks(p[0] - p[1] * 0.3, p[1], 0.62 * smoothstep(0.29, 0.25, p[1]), 5)); o.len = 0.010; o.comb = [-0.4, -1, 0];
+      // the beak: black, hooked, with a ridge down it
+      { blend: 0.005, cell: 0.0024, soft: 0.004, shells: 0, cones: [
+        ...tube([[0.102, 0.363, 0, 0.0085, 'head'], [0.1160, 0.357, 0, 0.0080, 'head'], [0.1240, 0.347, 0, 0.0062, 'head'], [0.1250, 0.336, 0, 0.0040, 'head'], [0.1215, 0.327, 0, 0.0017, 'head']], { flat: 0.92 }),
+        k([0.104, 0.348, 0], [0.1165, 0.339, 0], 0.0080, 0.0042, 'head', { flat: 1.0 }),
+      ], paint: (p, n, o) => { o.kind = HARD; mix(o.col, black, dark, 0.35 * smoothstep(0.355, 0.366, p[1])); o.len = 0; } },
+      // The folded wing: the shoulder and the long feathers down the side, and the ones that lie
+      // over the back. Its tip crosses the root of the tail.
+      { lone: true, blend: 0.034, cell: 0.0054, soft: 0.02, shells: 5, cones: [
+        ...tube([[0.018, 0.268, 0.092, 0.040, 'foldR'], [-0.006, 0.215, 0.112, 0.055, 'foldR'], [-0.046, 0.130, 0.096, 0.052, 'foldR'], [-0.092, 0.040, 0.054, 0.034, 'foldR'], [-0.132, -0.044, 0.014, 0.012, 'foldR']], { flat: 0.6 }),
+        ...tube([[-0.036, 0.282, 0.050, 0.046, 'foldR'], [-0.066, 0.215, 0.050, 0.056, 'foldR'], [-0.086, 0.130, 0.040, 0.052, 'foldR'], [-0.110, 0.045, 0.024, 0.034, 'foldR'], [-0.134, -0.030, 0.012, 0.013, 'foldR']], { flat: 1.0 }),
+      ], paint: (p, n, o) => {
+        down(p, o);
+        const low = smoothstep(0.12, 0.03, p[1]);   // the long flight feathers, banded
+        const u = Math.atan2(p[2], 0.02 - p[0]) * 0.125, v = p[1] + 0.25 * p[0], rows = smoothstep(0.315, 0.28, p[1]);
+        o.col.lerp(grey, 0.75 * rows * (1 - low) * tiles(u, v + 0.0085));
+        o.col.lerp(dark, 0.85 * (1 - low) * bars(u, v, 0.8 * rows, 5) + 0.5 * low * smoothstep(0.3, 0.8, Math.sin(v * 250)) * smoothstep(0.3, 0.6, speck(p, 34, 4) + 0.15));
+        o.col.lerp(grey, 0.6 * low * smoothstep(0.4, 1, Math.sin(u * 620)));   // and lying side by side
+        o.len = 0.008 - 0.004 * low; o.comb = [-0.4, -1, 0];
       } },
       // feet feathered to the claws
       { lone: true, blend: 0.010, cell: 0.0052, soft: 0.02, shells: 6, cones: [k([0.020, 0.050, 0.040], [0.022, 0.020, 0.040], 0.0190, 0.0165, 'footR'), ...[[0.060, 0.026], [0.064, 0.046], [-0.014, 0.040]].map(([x, z]) => k([0.022, 0.014, 0.040], [x, 0.006, z], 0.0120, 0.0062, 'footR'))], paint: (p, n, o) => { mix(o.col, white, cream, 0.35); o.len = 0.013; o.comb = [0.5, -0.6, 0]; if (p[0] > 0.061 || p[0] < -0.013) { o.kind = HARD; o.col.copy(black); o.len = 0; } } },
     ],
-    eyes: [{ at: [0.0745, 0.376, 0.0380], r: 0.0195, bone: 'eyes', col: '#ffc21c', look: [1, 0, 0.22], pupil: 0.87 }],
-    // the wings, open: hidden inside the body until it flies
-    leaves: [{ base: [0.015, 0.275, 0.05], dir: [0, 0, 1], face: [0, 1, 0], len: 0.66, wide: 0.27, cup: -0.10, thick: 0.010, bow: 0, along: 34, across: 15, fur: 0.006, shells: 3, bones: (u) => { const t = smoothstep(0.28, 0.48, u); return [[8, 1 - t], [10, t]]; },
-      shape: (u) => (u < 0.7 ? 0.82 + 0.25 * Math.sin(u * 3.2) : (0.99 - ((u - 0.7) / 0.3) ** 2.2 * 0.9) * (0.86 + 0.14 * Math.cos((u - 0.7) * 105))), paint: (u, x, f, c) => { mix(c, white, grey, f > 0 ? 0.2 + 0.2 * Math.sin(u * 40 + x * 5) : 0.45); if (f > 0) c.lerp(dark, 0.8 * flecks(u * 0.66, x * 0.13 + 0.2, 0.5, 13, 0.045, 0.040)); } }],
+    // Its eyes are not large for its head, and seldom wide open: the upper lid lies almost straight
+    // across them.
+    eyes: [{ at: EYE_AT, r: 0.0168, bone: 'eyes', col: '#eba51b', look: [1, 0, 0.42], pupil: 0.84, lid: 'lidR', lidCol: '#dfe1e5' }],
+    // The open wings, hidden inside the body until it flies: broad to the wrist, where the front edge
+    // comes farthest forward, then narrowing to a blunt, fingered tip.
+    leaves: [{ base: [-0.055, 0.275, 0.030], dir: [0, 0, 1], face: [0, 1, 0], len: 0.62, wide: 0.27, cup: -0.13, thick: 0.013, bow: 0, along: 38, across: 15, fur: 0.006, shells: 3,
+      bones: (u) => { const e = smoothstep(0.15, 0.33, u), w = smoothstep(0.38, 0.60, u); return [[ix('wingR'), 1 - e], [ix('foreR'), e * (1 - w)], [ix('handR'), e * w]]; },
+      skew: (u) => -0.045 * Math.sin(Math.PI * Math.min(1, u / 0.92)) + 0.055 * smoothstep(0.62, 1, u),
+      shape: (u) => (0.52 + 0.48 * Math.sqrt(Math.min(1, u / 0.17))) * (0.80 + 0.20 * Math.sin(Math.PI * Math.min(1, u / 0.62)) - 0.16 * smoothstep(0.55, 0.8, u)) * (u < 0.74 ? 1 : (1 - 0.86 * ((u - 0.74) / 0.26) ** 2.4) * (0.87 + 0.13 * Math.cos((u - 0.74) * 110))),
+      paint: (u, x, f, c) => {
+        mix(c, white, grey, f > 0 ? 0.2 + 0.2 * Math.sin(u * 40 + x * 5) : 0.45);
+        if (f > 0) c.lerp(dark, 0.75 * flecks(u * 0.62, x * 0.13 + 0.2, 0.55, 13, 0.040, 0.034, 0.0075, 0.0085));
+        c.lerp(dark, (f > 0 ? 0.7 : 0.35) * smoothstep(0.80, 0.95, u) * smoothstep(0.2, 0.8, Math.sin(u * 95 + x)));   // barred at the tip
+      } }],
   };
 }
