@@ -520,8 +520,8 @@ function ornOBC(sh) {
   - off the trail: soft drifts, and small pits where snow has dropped from the branches; where the wind gets in, ripples and a crust cut into low steps. All of it is in world space, repeating every 256 m so they survive the
     scene's rebasing (uSpkShift);
   - on the trail, in (s, lat): two beaten paths, one for each way, where people have trodden in
-    each other's steps, with fresh boot prints on top; smoothly packed snow between them; and in
-    some stretches a sled's runners, or a child's prints wandering from side to side. Every
+    each other's steps; the fresh boot prints of six walkers, who stray from them, cross and come and
+    go, no two steps alike; smoothly packed snow between; and in some stretches a sled's runners. Every
     pattern along the trail repeats over exactly 4096 m;
   - along the edge: crumbled snow, thickest where the wall has broken.
   Each kind of detail fades out as it shrinks toward a pixel, so the snow stays calm far away.
@@ -541,13 +541,13 @@ function groundOBC(sh) {
     sh.uniforms.tLattice = this.userData.U.tLattice;
     giVertex(sh);
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vSpkW;\nattribute vec2 aTrail;\nattribute vec2 aEdge;\nvarying float vEdge, vExpo;\nvarying vec2 vTrail;\nvarying float vTrailS;\nuniform float uGILmS0;')
-      .replace('#include <project_vertex>', '#include <project_vertex>\n  vSpkW = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vTrail = aTrail;\n  vEdge = aEdge.x;\n  vExpo = aEdge.y;\n  vTrailS = aTrail.x - uGILmS0;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vSpkW;\nattribute vec2 aTrail;\nattribute vec3 aEdge;\nvarying float vEdge, vExpo, vWide;\nvarying vec2 vTrail;\nvarying float vTrailS;\nuniform float uGILmS0;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\n  vSpkW = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vTrail = aTrail;\n  vEdge = aEdge.x;\n  vExpo = aEdge.y;\n  vWide = aEdge.z;\n  vTrailS = aTrail.x - uGILmS0;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
 varying vec3 vSpkW;
 varying vec2 vTrail;
-varying float vTrailS, vEdge, vExpo;
+varying float vTrailS, vEdge, vExpo, vWide;
 uniform vec3 uSpkShift;
 uniform sampler2D tLattice;
 vec3 gMoonL, gLampL;
@@ -615,10 +615,11 @@ float sNoise(float l, vec2 c, float seed) {
   vec2 p = vec2((gTS + (uGILmS0 - i0 * c.x)) / c.x, l / c.y), i = floor(p);
   return cellNoise(vec2(i.x + i0, i.y), p - i, seed);
 }
-// a boot print's outline: negative inside. p is (toward the toe, across), in metres
+// a boot print's outline: negative inside. p is (toward the toe, across), in metres, for a boot
+// 25 cm long: a round heel, a narrow waist and a broad ball
 float bootD(vec2 p) {
-  float t = clamp((p.x + 0.085) / 0.15, 0.0, 1.0);
-  return length(vec2(p.x - mix(-0.085, 0.065, t), p.y)) - mix(0.042, 0.054, t);
+  float t = clamp((p.x + 0.085) / 0.15, 0.0, 1.0), w = (p.x + 0.022) / 0.036;
+  return length(vec2(p.x - mix(-0.085, 0.065, t), p.y)) - mix(0.043, 0.055, t) + 0.004 * exp(-w * w);
 }
 // Old dents: up to one in each cell c (m), of random depth, size and turn. warp (in cells) pushes
 // the grid about so its rows do not show, and busy (0 to 1) is how many cells have one. Returns
@@ -642,53 +643,85 @@ float dents(float l, vec2 c, float seed, vec2 warp, float busy) {
 // Where people walk: two lines, one for each way, that wander apart and draw together, and now and
 // then swap sides of a puddle or a root. Every wave has a whole number of turns in 4096 m.
 const float TK = 6.2831853 / 4096.0;
-vec2 lines(float s) {
+// On a road, wide times as wide as a trail, they keep further apart.
+vec2 lines(float s, float wide) {
   float w = 0.20 * sin(s * TK * 32.0) + 0.09 * sin(s * TK * 100.0 + 1.0);
-  return w + vec2(-0.40 + 0.13 * sin(s * TK * 45.0 + 2.0) + 0.05 * sin(s * TK * 151.0), 0.38 + 0.15 * sin(s * TK * 37.0 + 4.0) + 0.05 * sin(s * TK * 173.0 + 1.0));
+  return w + (0.5 + 0.5 * wide) * vec2(-0.40 + 0.13 * sin(s * TK * 45.0 + 2.0) + 0.05 * sin(s * TK * 151.0), 0.38 + 0.15 * sin(s * TK * 37.0 + 4.0) + 0.05 * sin(s * TK * 173.0 + 1.0));
 }
 float gPrint, gCrumb;
 // What changes only slowly along the trail, worked out once for the three heights a slope needs:
-// the two lines, how much of a sled's track there is, and the child's line and how much of it.
-vec2 gLn; float gRuns, gKid, gKidL;
-void trailSlow(float s) {
-  gLn = lines(s);
-  gRuns = smoothstep(0.50, 0.66, pNoise(vec2(s / 25.6, 0.5), vec2(160.0, 64.0), 31.0));
-  gKid = smoothstep(0.45, 0.6, pNoise(vec2(s / 32.0, 4.5), vec2(128.0, 64.0), 33.0));
-  gKidL = 0.62 * sin(s * TK * 211.0) * (0.6 + 0.4 * sin(s * TK * 83.0));
+// the two beaten lines, how much of a sled's track there is, and where each of six walkers went,
+// how they were heading, and whether they came this way at all. Nobody keeps to a line for long:
+// each strays from the beaten path in a way of their own, the further the wider the road, and one
+// wanders right across it.
+vec2 gLn; float gRuns;
+const int WALKERS = 6;
+float gWay[WALKERS], gTurn[WALKERS], gCame[WALKERS];
+float stray(float s, float n, float k) { return 0.55 * sin(s * TK * n + k) + 0.45 * sin(s * TK * (n * 2.0 + 17.0) + k * 2.3); }
+void ways(float s, vec2 ln, float wide, out float w[WALKERS]) {
+  w[0] = ln.x + 0.13 * wide * stray(s, 97.0, 0.4);
+  w[1] = ln.x + 0.10 + 0.30 * wide * stray(s, 61.0, 2.1);
+  w[2] = ln.y + 0.15 * wide * stray(s, 89.0, 4.0);
+  w[3] = ln.y - 0.08 + 0.34 * wide * stray(s, 71.0, 5.2);
+  w[4] = 1.10 * wide * stray(s, 43.0, 1.3);
+  w[5] = 0.80 * wide * stray(s, 157.0, 3.1);   // a child
 }
-// One walker's prints along the trail: a step every 'stride' m (which divides 4096), feet 'gait' m
-// either side of the line 'line', heading +s (dir 1) or -s (dir -1). Pits go into pit, the snow
-// pushed up around them into rim, and how much of a print covers the point into mark. A print is
-// deepest at the heel and the ball of the foot, with a scuff behind it where the heel came down
-// through the snow, and a little snow kicked out in front.
-void walker(vec2 t, float line, float stride, float N, float dir, float gait, float depth, float soft, float seed,
+// prints: whether any could be seen here, or the walkers need not be found.
+void trailSlow(float s, float wide, bool prints) {
+  gLn = lines(s, wide);
+  gRuns = smoothstep(0.50, 0.66, pNoise(vec2(s / 25.6, 0.5), vec2(160.0, 64.0), 31.0));
+  if (!prints) return;
+  float next[WALKERS];
+  ways(s, gLn, wide, gWay);
+  ways(s + 0.4, lines(s + 0.4, wide), wide, next);
+  for (int k = 0; k < WALKERS; k++) {
+    gTurn[k] = (next[k] - gWay[k]) / 0.4;
+    gCame[k] = smoothstep(0.34, 0.46, tNoise(vec2(s / 16.0, float(k) * 7.0 + 0.5), 33.0) + (k == 0 || k == 2 ? 0.16 : k == 5 ? -0.10 : 0.0));
+  }
+}
+// The prints of walker k: a step every 'stride' m (which divides 4096), feet 'gait' m either side of
+// their way, heading +s (dir 1) or -s (dir -1), in boots 'size' times 25 cm long. Pits go into pit, the
+// snow pushed up around them into rim, and how much of a print covers the point into mark. A print
+// is deepest at the heel and the ball of the foot, with a scuff behind it where the heel came down
+// through the snow, and a little snow kicked out in front. No two steps are alike: they fall short
+// or long, wide or narrow, turned in or out, deep or light, and new snow has half filled some.
+void walker(int k, vec2 t, float fw, float stride, float N, float dir, float gait, float size, float depth, float soft, float seed,
             inout float pit, inout float rim, inout float mark) {
-  if (abs(t.y - line) > gait + 0.42) return;   // too far to the side for any part of a print
+  float l = t.y - gWay[k];
+  if (abs(l) > gait + 0.42 || gCame[k] <= 0.0) return;   // too far to the side for any part of a print
   float i0 = floor(uGILmS0 / stride), st = (gTS + (uGILmS0 - i0 * stride)) / stride;   // see sNoise
   float i = i0 + floor(st), f = fract(st);
   float side = mod(i, 2.0) < 1.0 ? -1.0 : 1.0;
   float ci = mod(i, N);
-  vec4 h = rand4(vec2(ci, floor(ci / 256.0)), seed);
-  vec2 d = vec2((f - 0.5 - (h.x - 0.5) * 0.14) * stride, t.y - line - side * gait - (h.y - 0.5) * 0.05);
-  float ang = side * dir * (0.05 + 0.16 * h.z);   // toes turned out
-  d = vec2(d.x * cos(ang) + d.y * sin(ang), -d.x * sin(ang) + d.y * cos(ang));
+  vec2 c = vec2(ci, floor(ci / 256.0));
+  vec4 h = rand4(c, seed), g = rand4(c, seed + 1.0);
+  float here = step(h.y, 0.94) * gCame[k] * smoothstep(0.0, 0.07, f) * smoothstep(1.0, 0.93, f);   // now and then a print is missing
+  if (here <= 0.0) return;
+  float old = smoothstep(0.45, 0.95, g.x);
+  soft *= 1.0 + 1.5 * old;
+  depth *= (0.55 + 0.75 * g.y) * (1.0 - 0.5 * old);
+  vec2 d = vec2((f - 0.5 - (h.x - 0.5) * 0.24) * stride, l - side * gait * (0.6 + 0.8 * g.w) - (h.y - 0.5) * 0.10);
+  float ang = side * dir * (0.02 + 0.22 * h.z) + (g.z - 0.5) * 0.26 + gTurn[k];   // toes turned out
+  d = vec2(d.x * cos(ang) + d.y * sin(ang), -d.x * sin(ang) + d.y * cos(ang)) / size;
   d.x *= dir;
-  float sd = bootD(d) + (h.z - 0.5) * 0.014 + gCrumb * (0.4 + soft * 14.0);
-  float here = step(h.y, 0.95);   // now and then a print is missing
+  d.y += side * 0.9 * (d.x + 0.02) * (d.x + 0.02);   // a sole curves inward
+  float sd = bootD(d) + (h.z - 0.5) * 0.010 + gCrumb * (0.7 + soft * 14.0);
   float p = (1.0 - smoothstep(-soft, soft * 0.8, sd)) * here;
-  float sole = 0.80 + 0.28 * exp(-pow((d.x + 0.085) / 0.045, 2.0)) + 0.20 * exp(-pow((d.x - 0.05) / 0.05, 2.0));
-  // the scuff: a shallow groove, fading out behind the heel
-  float back = clamp((-0.12 - d.x) / 0.17, 0.0, 1.0);
+  float sole = 0.80 + 0.28 * exp(-pow((d.x + 0.085) / 0.045, 2.0)) + (0.05 + 0.35 * h.w) * exp(-pow((d.x - 0.05) / 0.05, 2.0));
+  // the bars of the sole, broken and faint, in the few prints still sharp enough to show them
+  sole += 0.05 * sin(d.x * 260.0 + 14.0 * abs(d.y) + gCrumb * 60.0) * smoothstep(0.5, 0.2, g.x) * smoothstep(0.35, 0.8, h.w) * (1.0 - smoothstep(0.004, 0.010, fw)) * smoothstep(0.0, -0.02, sd);
+  // the scuff: a shallow groove, fading out behind the heel, longer when the foot was dragged
+  float back = clamp((-0.12 - d.x) / (0.07 + 0.16 * h.w), 0.0, 1.0);
   float scuff = (d.x < -0.10 ? 1.0 : 0.0) * (1.0 - back) * (1.0 - smoothstep(0.015, 0.05 + soft * 0.5, abs(d.y))) * step(0.35, h.w) * here;
-  float r = exp(-pow((sd - soft * 1.2) / (soft * 1.5 + 0.010), 2.0)) * here * (0.75 + 0.9 * smoothstep(0.06, 0.16, d.x));
-  pit = min(pit, -depth * max(p * sole * (0.85 + 0.3 * h.x), scuff * 0.4));
-  rim = max(rim, depth * 0.26 * r);
-  mark = max(mark, max(p, scuff * 0.5) * (depth / 0.04));
+  float r = exp(-pow((sd - soft * 1.2) / (soft * 1.5 + 0.010), 2.0)) * here * (0.6 + (0.4 + 1.2 * g.z) * smoothstep(0.06, 0.16, d.x));
+  pit = min(pit, -depth * max(p * sole, scuff * 0.4));
+  rim = max(rim, depth * 0.28 * r);
+  mark = max(mark, max(p, scuff * 0.5) * min(depth / 0.036, 1.1));
 }
 // Trail detail as a height field in (s, lat); fw is the size of a pixel there, in metres, and ed
-// how far the point is outside the trail's edge. People tread in each other's steps, so the prints
-// run in lines, worn down into two shallow, beaten paths. Between them and along the sides the
-// snow is packed smooth, with the odd old step half filled in.
+// how far the point is outside the trail's edge. People tread in each other's steps, which wears
+// two shallow, beaten paths. Between them and along the sides the snow is packed smooth, with the
+// odd old step half filled in.
 float trailHeight(vec2 t, float fw, float ed) {
   float s = t.x, l = t.y;
   gPrint = 0.0;
@@ -713,8 +746,8 @@ float trailHeight(vec2 t, float fw, float ed) {
   if (f1 > 0.0 && worn > 0.0) {
     // old steps, trodden into each other along the paths and rare between them
     vec2 wp = vec2(sNoise(l, vec2(0.64, 0.45), 63.0), sNoise(l, vec2(0.5, 0.6), 65.0)) - 0.5;
-    float busy = path * (0.45 + 0.35 * sNoise(l, vec2(1.6, 0.7), 65.0)) + 0.07 + 0.10 * smoothstep(0.55, 0.8, sNoise(l, vec2(2.56, 1.3), 69.0));
-    float d1 = dents(l, vec2(0.32, 0.17), 61.0, wp, busy), d2 = path > 0.15 ? dents(l + 0.07, vec2(0.25, 0.13), 67.0, wp.yx, busy) : 0.0;
+    float busy = path * (0.25 + 0.45 * sNoise(l, vec2(1.6, 0.7), 65.0)) + 0.10 + 0.20 * smoothstep(0.55, 0.8, sNoise(l, vec2(2.56, 1.3), 69.0));
+    float d1 = dents(l, vec2(0.32, 0.17), 61.0, wp, busy), d2 = path > 0.15 ? dents(l + 0.07, vec2(0.25, 0.13), 67.0, wp.yx, busy) * smoothstep(0.15, 0.35, path) : 0.0;
     h -= (d1 * 0.024 + d2 * 0.014) * f1;
     gPrint = max(d1, d2) * 0.35 * f1;
   }
@@ -724,15 +757,15 @@ float trailHeight(vec2 t, float fw, float ed) {
     float runW = max(0.022, fw * 0.6), runF = 1.0 - smoothstep(0.03, 0.10, fw);
     h += (-exp(-c * c / (runW * runW)) * 0.015 + exp(-pow((abs(c) - 0.045) / 0.02, 2.0)) * 0.004) * gRuns * (0.55 + 0.6 * n1) * runF;
   }
-  // the fresh prints of five walkers: two and two in each other's steps, and one alone
+  // the fresh prints of six walkers
   float pit = 0.0, prim = 0.0, mark = 0.0;
   if (pf > 0.0 && worn > 0.0) {
-    walker(t, ln.x, 0.64, 6400.0, 1.0, 0.085, 0.040, 0.016, 3.0, pit, prim, mark);
-    walker(t, ln.x + 0.05, 0.8, 5120.0, 1.0, 0.075, 0.030, 0.026, 5.0, pit, prim, mark);
-    walker(t, ln.y, 0.64, 6400.0, -1.0, 0.09, 0.034, 0.018, 9.0, pit, prim, mark);
-    walker(t, ln.y - 0.04, 0.512, 8000.0, -1.0, 0.065, 0.024, 0.030, 13.0, pit, prim, mark);
-    // a child, wandering from one side to the other, in some stretches
-    if (gKid > 0.0) walker(t, gKidL, 0.4, 10240.0, 1.0, 0.06, 0.020 * gKid, 0.018, 17.0, pit, prim, mark);
+    walker(0, t, fw, 0.64, 6400.0, 1.0, 0.085, 1.16, 0.044, 0.014, 3.0, pit, prim, mark);
+    walker(1, t, fw, 0.8, 5120.0, 1.0, 0.075, 1.22, 0.036, 0.018, 5.0, pit, prim, mark);
+    walker(2, t, fw, 0.64, 6400.0, -1.0, 0.09, 1.08, 0.040, 0.015, 9.0, pit, prim, mark);
+    walker(3, t, fw, 0.512, 8000.0, -1.0, 0.065, 0.98, 0.034, 0.020, 13.0, pit, prim, mark);
+    walker(4, t, fw, 0.64, 6400.0, 1.0, 0.10, 1.12, 0.038, 0.014, 19.0, pit, prim, mark);
+    walker(5, t, fw, 0.4, 10240.0, 1.0, 0.06, 0.74, 0.024, 0.014, 17.0, pit, prim, mark);
     h = mix(h, h * 0.45, min(mark, 1.0) * pf) + (pit + prim * (1.0 - min(mark, 1.0))) * pf;
     gPrint = max(gPrint, mark * pf);
   }
@@ -801,7 +834,7 @@ float windHeight(vec2 x, float fw, float trail, float bend) {
   float gCav = 0.0;
   if (vEdge < 0.7 && gFw < 0.35) {
     float e = max(gFw * 0.7, 0.004);
-    trailSlow(vTrail.x);
+    trailSlow(vTrail.x, vWide, gFw < 0.075 && vEdge < 0.25);
     gTS = vTrailS + e;
     float hs = trailHeight(vTrail + vec2(e, 0.0), gFw, vEdge);
     gTS = vTrailS;
@@ -838,7 +871,7 @@ float windHeight(vec2 x, float fw, float trail, float bend) {
     // the detail turned away from the sky gets less of it, and the inside of a print less again.
     vec3 n0W = inverseTransformDirection(gN0, viewMatrix);
     float sky = (1.0 + nW.y) / (1.0 + n0W.y);
-    float cav = 1.0 - 0.4 * gCav;
+    float cav = 1.0 - 0.34 * gCav;
     // shadows of real shapes near the trail, and how much of the lamps and the sky small things hide
     vec4 sh = texture2D(tGIShade, vec2(shU(vTrail.y), vTrailS / uGILmLen));
     float shOn = uGIShadeOn * (1.0 - smoothstep(12.0, 18.5, abs(vTrail.y)));

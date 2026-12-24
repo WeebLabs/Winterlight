@@ -120,7 +120,7 @@ export class VillageSection extends Section {
       const s = S(x), P = [-1, 1].map((g) => { const w = T.worldAt(s + g * 0.8, g * 4.75); return new THREE.Vector3(w.x - this.ox, w.y + 4.3, w.z - this.oz); });
       if (!free(s - 0.8, -4.75, 0.2) || !free(s + 0.8, 4.75, 0.2)) continue;
       P.forEach((p, i) => { decor.pole(s + (i ? 0.8 : -0.8), i ? 4.75 : -4.75, 4.45); });
-      decor.span(P[0], POST, P[1], POST, 0.075, k % 3 === 1 ? WARM : CLASSIC);
+      decor.span(P[0], POST, P[1], POST, 0.075, k % 3 === 1 ? WARM : CLASSIC, 0.2);
     }
 
     yield;

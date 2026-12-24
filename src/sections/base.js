@@ -93,8 +93,9 @@ export class Section {
     // (s, lat) for the trail detail in the ground shader; s is taken mod 4096 m per section,
     // and every pattern in that shader repeats exactly over 4096 m, so the detail has no seams
     const trl = new Float32Array(N * 2), sOff = Math.floor(this.s0 / 4096) * 4096;
-    // distance outside the trail's edge, and exposure to the wind, for the same shader
-    const edge = new Float32Array(N * 2);
+    // distance outside the trail's edge, exposure to the wind, and how much wider than a forest
+    // trail it is here, for the same shader
+    const edge = new Float32Array(N * 3);
     const E = new Float32Array((ns + 3) * nl);
     const cc = new THREE.Color(), c = {};
     // The surface on a grid with a spare row at each end, so normals can be taken from
@@ -102,7 +103,7 @@ export class Section {
     const G = new Float64Array((ns + 3) * nl * 3);
     for (let i = -1; i <= ns + 1; i++) {
       if (i % 6 === 0) yield;
-      const s = this.s0 + i * ROW, expo = T.windAt(s).expo;
+      const s = this.s0 + i * ROW, expo = T.windAt(s).expo, wide = T.styleAt(s).trailHalf / 1.45;
       T.sample(s, c);
       for (let j = 0; j < nl; j++) {
         const lat = LATS[j], g = ((i + 1) * nl + j) * 3, ed = T.edgeDist(s, lat);
@@ -113,7 +114,7 @@ export class Section {
         const v = i * nl + j, k = v * 3;
         pos[k] = G[g]; pos[k + 2] = G[g + 2];
         trl[v * 2] = s - sOff; trl[v * 2 + 1] = lat;
-        edge[v * 2] = Math.min(bare, 8); edge[v * 2 + 1] = expo;
+        edge[k] = Math.min(bare, 8); edge[k + 1] = expo; edge[k + 2] = wide;
         cc.copy(COLORS.snow).lerp(COLORS.trail, (1 - smoothstep(-0.35, 0.15, bare)) * 0.6);
         const f = 0.96 + 0.06 * fbm2(s / 6, lat / 6, 2, 77);
         col[k] = cc.r * f; col[k + 1] = cc.g * f; col[k + 2] = cc.b * f;
@@ -157,7 +158,7 @@ export class Section {
     geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.setAttribute('aTrail', new THREE.BufferAttribute(trl, 2));
-    geo.setAttribute('aEdge', new THREE.BufferAttribute(edge, 2));
+    geo.setAttribute('aEdge', new THREE.BufferAttribute(edge, 3));
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
     geo.computeBoundingSphere();
     const mesh = this.snowMesh(geo);
@@ -233,7 +234,7 @@ export class Section {
         const d = Math.max(0, r - tr), dark = 1 - (0.42 * Math.exp(-d / 0.07) + 0.2 * Math.exp(-d / 0.3)) * (1 - q0 * q0);
         for (let m = 0; m < 3; m++) col.push(get(A.col, 3, m) * (q0 < 0 ? 0.4 : dark));
         trl.push(s0 + ds * pull - sOff, lat0 + dl);
-        edge.push(get(A.edge, 2, 0), get(A.edge, 2, 1));
+        edge.push(get(A.edge, 3, 0), get(A.edge, 3, 1), get(A.edge, 3, 2));
       }
       for (let i = 0; i < rings.length - 1; i++) for (let k = 0; k < S; k++) {
         const P = base + i * (S + 1) + k, Q = P + S + 1;
@@ -242,7 +243,7 @@ export class Section {
     }
     if (!idx.length) return;
     const geo = new THREE.BufferGeometry();
-    for (const [name, a, n] of [['position', pos, 3], ['normal', nor, 3], ['color', col, 3], ['aTrail', trl, 2], ['aEdge', edge, 2]]) geo.setAttribute(name, new THREE.Float32BufferAttribute(a, n));
+    for (const [name, a, n] of [['position', pos, 3], ['normal', nor, 3], ['color', col, 3], ['aTrail', trl, 2], ['aEdge', edge, 3]]) geo.setAttribute(name, new THREE.Float32BufferAttribute(a, n));
     geo.setIndex(idx);
     geo.computeBoundingSphere();
     this.group.add(this.snowMesh(geo));
@@ -387,7 +388,7 @@ export class Section {
         pos.push(px + v.x, y + v.y, pz + v.z); nor.push(n.x, n.y, n.z);
         const f = 0.82 + 0.18 * clamp(v.y / size + 0.4, 0, 1);   // darker where it meets the snow
         col.push(COLORS.snow.r * f, COLORS.snow.g * f, COLORS.snow.b * f);
-        trl.push(s - sOff, lat); edge.push(1, 0);
+        trl.push(s - sOff, lat); edge.push(1, 0, 1);
       }
       for (let k = 0; k < geo.index.count; k++) idx.push(base + geo.index.getX(k));
     }
@@ -397,7 +398,7 @@ export class Section {
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     geo.setAttribute('aTrail', new THREE.Float32BufferAttribute(trl, 2));
-    geo.setAttribute('aEdge', new THREE.Float32BufferAttribute(edge, 2));
+    geo.setAttribute('aEdge', new THREE.Float32BufferAttribute(edge, 3));
     geo.setIndex(idx);
     geo.computeBoundingSphere();
     this.group.add(this.snowMesh(geo));

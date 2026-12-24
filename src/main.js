@@ -289,7 +289,7 @@ function warmupGroup() {
   };
   const ties = Object.fromEntries(TIES.map((k) => [k, 4]));
   g.add(...wildlife.warm());
-  g.add(new THREE.Mesh(speck({ position: 3, normal: 3, color: 3, aTrail: 2, aEdge: 2 }), mats.ground), new THREE.Mesh(kit.starGeo, kit.starMat),
+  g.add(new THREE.Mesh(speck({ position: 3, normal: 3, color: 3, aTrail: 2, aEdge: 3 }), mats.ground), new THREE.Mesh(kit.starGeo, kit.starMat),
     new THREE.Points(speck({ position: 3, aColor: 3, aSize: 1, aPhase: 1, ...ties }), kit.bulbMat), new THREE.LineSegments(speck({ position: 3, ...ties }), kit.wireMat),
     new THREE.Mesh(speck({ position: 3 }, { aCenter: 3, aRadius: 1, aColor: 3 }), kit.hazeMat), new THREE.Mesh(speck({ position: 3 }, { aPuff: 4 }), kit.smokeMat));
   g.traverse((o) => { o.frustumCulled = false; o.scale.setScalar(1e-4); });

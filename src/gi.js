@@ -187,7 +187,13 @@ vec3 rayRad(vec3 o, vec3 d) {
 // Bulbs: the exact unshadowed total, times the visibility of a few bulbs picked in proportion
 // to their contribution (stratified). 'hemi' weights by the cosine to n (a surface).
 // dirE gets the luminance-weighted direction, for the probes.
-// An emitter's w holds its power plus 64 times the number of its colour.
+// An emitter's w holds its power plus 64 times the number of its colour, plus 1024 if it is hooded:
+// a street lamp under its cap, or a window, whose lamp hangs from the ceiling. Most of the light of
+// those goes down onto the snow close by, and little of it far along the street.
+float thrown(float w, vec3 L, float d2) {
+  float p = mod(w, 64.0);
+  return w < 1024.0 ? p : p * mix(0.10, 1.0, smoothstep(0.10, 0.62, L.y * inversesqrt(d2)));
+}
 vec3 bulbs(vec3 p, vec3 n, bool hemi, out vec3 dirE) {
   dirE = vec3(0.0);
   float S = 0.0, by[${HUES.length}];
@@ -198,8 +204,8 @@ vec3 bulbs(vec3 p, vec3 n, bool hemi, out vec3 dirE) {
     vec3 L = e.xyz - p;
     float d2 = max(dot(L, L), 0.3);
     float c = hemi ? max(dot(n, L) * inversesqrt(d2), 0.0) : 1.0;
-    int h = int(e.w / 64.0);
-    c *= (e.w - float(h) * 64.0) / d2;
+    int h = int(mod(e.w, 1024.0) / 64.0);
+    c *= thrown(e.w, L, d2) / d2;
     S += c;
     by[h] += c;
   }
@@ -215,7 +221,7 @@ vec3 bulbs(vec3 p, vec3 n, bool hemi, out vec3 dirE) {
     vec3 L = e.xyz - p;
     float d2 = max(dot(L, L), 0.3);
     float c = hemi ? max(dot(n, L) * inversesqrt(d2), 0.0) : 1.0;
-    acc += mod(e.w, 64.0) * c / d2;
+    acc += thrown(e.w, L, d2) * c / d2;
     while (k < K && acc >= target) {
       float dist = sqrt(d2);
       vec3 dir = L / dist;
@@ -771,7 +777,7 @@ export class GIBaker {
       for (let i = 0; i < e.n; i++) {
         const x = e.pos[i * 3] + dx, y = e.pos[i * 3 + 1], z = e.pos[i * 3 + 2] + dz;
         if (x < x0 - 15 || x > x0 + bw + 15 || z < z0 - 15 || z > z0 + bd + 15) continue;
-        bulbs.push([x, y, z, e.power[i], e.hue[i]]);
+        bulbs.push([x, y, z, e.power[i], e.hue[i], e.hood[i]]);
       }
     }
     let list = bulbs;
@@ -784,11 +790,11 @@ export class GIBaker {
       weak.forEach((b, i) => {
         run += b[3];
         const many = step > b[3] * 2.5 && [1, 2, 3].some((k) => weak[i + k] && weak[i + k][4] !== b[4]);
-        while (next < run && list.length < MAX_EMIT) { list.push([b[0], b[1], b[2], step, many ? MIXED : b[4]]); next += step; }
+        while (next < run && list.length < MAX_EMIT) { list.push([b[0], b[1], b[2], step, many ? MIXED : b[4], b[5]]); next += step; }
       });
     }
     const ne = list.length, ed = new Float32Array(Math.max(ne, 1) * 4);
-    list.forEach((b, i) => ed.set([b[0], b[1], b[2], Math.min(b[3], 63) + 64 * b[4]], i * 4));
+    list.forEach((b, i) => ed.set([b[0], b[1], b[2], Math.min(b[3], 63) + 64 * b[4] + 1024 * b[5]], i * 4));
     job.emit = new THREE.DataTexture(ed, Math.max(ne, 1), 1, THREE.RGBAFormat, THREE.FloatType);
     job.emit.needsUpdate = true;
     job.nEmit = ne;

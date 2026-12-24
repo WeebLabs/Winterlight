@@ -102,10 +102,10 @@ function findLamps(track, p) {
       if (best.length > LAMPS && score <= best[LAMPS].score) continue;
       let k = Math.min(best.length, LAMPS);
       while (k > 0 && best[k - 1].score < score) { best[k] = best[k - 1]; k--; }
-      best[k] = { score, x, y, z, power: e.power[i], hue: e.hue[i] };
+      best[k] = { score, x, y, z, power: e.power[i] * (e.hood[i] ? 0.4 : 1), hue: e.hue[i] };
     }
   }
-  // The glass of a lamp hides its flame, and the eye expects a swirl of lit snow round it, so near
+  // The glass of a lamp hides its flame (and a hooded one sheds most of its light below), and the eye expects a swirl of lit snow round it, so near
   // a lamp there is more light than the bake's own figure for it.
   const last = best.length > LAMPS ? best[LAMPS].score : 0;
   for (let i = 0; i < LAMPS; i++) {

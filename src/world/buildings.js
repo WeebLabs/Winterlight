@@ -33,7 +33,7 @@ export class Build extends Shape {
     this.lights = []; this.lines = []; this.smoke = []; this.solids = [];
   }
   out(p) { return p.clone().applyMatrix4(this.m); }
-  light(p, power, bulb = 0) { this.lights.push({ p: this.out(p), power, bulb }); }
+  light(p, power, bulb = 0, hood = 0) { this.lights.push({ p: this.out(p), power, bulb, hood }); }
   line(a, b) { this.lines.push([this.out(a), this.out(b)]); }
 
   // A lit pane w by h with its foot at the origin, facing +z. what is put in the window: 0 nothing,
@@ -272,7 +272,7 @@ export function house({ L = 7, W = 5.4, H = 2.7, slope = 0.95, style = 'log', co
         if (f === 0 && r() < 0.8) S.swag([V(x - 0.52, 1.02, deep + 0.16), V(x, 0.93, deep + 0.2), V(x + 0.52, 1.02, deep + 0.16)], seed + k, 0.1);
       }
       if (end && ridge - H > 1.7) { S.window(0, H + 0.32, deep, 0.62, 0.78, { ...opt, shut: null, what: r() < 0.6 ? 2 : 1, glow: 0.8, bars: [1, 1] }); lit += 0.5; }
-      if (lit) S.light(V(0, 1.6, deep + 0.75), 1.9 * lit);
+      if (lit) S.light(V(0, 1.7, deep + 1.0), 13 * lit, 0, 1);
       // what stands about: a stack of logs on one side, a barrel at a corner, a shovel by the door
       if (f === 1 + (seed % 2) * 2) { S.stack(-span * 0.32, deep + 0.27, Math.min(1.7, span * 0.6), 0.78, seed); S.barrel(span - 0.36, deep + 0.34, seed); }
       if (f === 0) {

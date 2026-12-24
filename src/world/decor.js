@@ -43,7 +43,7 @@ export class Decor {
     this.sec = section;
     this.r = r;
     this.bp = []; this.bc = []; this.bs = []; this.bph = []; this.bk = []; this.bt = [[], [], [], []];
-    this.ep = []; this.eh = [];
+    this.ep = []; this.eh = []; this.ed = [];
     this.cone = [];
     this.props = new Map(); this.puffs = [];
     this.wt = [[], [], [], []];
@@ -57,10 +57,10 @@ export class Decor {
   // from something that moves by itself. cast is how much more light it throws on its surroundings
   // than its looks suggest: single lights and strings need it to leave a pool on the snow, while
   // the hundreds on a decorated tree do not.
-  bulb(p, k, size, ties, cast = 1, apart = null, hue = 0) {
+  bulb(p, k, size, ties, cast = 1, apart = null, hue = 0, hood = 0) {
     const r = this.r, w = HUES[hue], i = BULB_INTENSITY * k * (0.85 + 0.3 * r());
     const c = [w.r * i, w.g * i * (0.97 + 0.06 * r()), w.b * i], ph = r();
-    this.light(p, k * cast, hue);
+    this.light(p, k * cast, hue, hood);
     if (apart) return this.points(apart.toArray(), c, [size], [ph], [STILL, STILL, STILL, STILL]);
     this.bp.push(p.x, p.y, p.z);
     this.bc.push(...c);
@@ -68,11 +68,12 @@ export class Decor {
     this.bph.push(ph);
     ties.forEach((v, j) => this.bt[j].push(...v));
   }
-  // a light source for the bake alone, with nothing to see
-  light(p, power, hue = 0) {
+  // a light source for the bake alone, with nothing to see. hood: it shines mostly downward (see gi.js)
+  light(p, power, hue = 0, hood = 0) {
     this.ep.push(p.x, p.y, p.z);
     this.bk.push(power);
     this.eh.push(hue);
+    this.ed.push(hood);
   }
   // one of the big old bulbs, standing along `up`: a lamp of painted glass with its glow around it
   c9(p, hue, ties, it = null, up = UP, size = 1, cast = 1.5) {
@@ -88,7 +89,7 @@ export class Decor {
       p.y -= 0.03 * Math.abs(Math.sin(i * (mini ? 0.5 : 1.1) + from));
       const hue = set[(i + from) % set.length];
       if (i) this.line(prev, p, FIXED, FIXED);
-      if (mini) this.bulb(p, 0.5, 0.026, FIXED, 0.5, null, hue); else this.c9(p, hue, FIXED, null, DOWN, 1, 0.7);
+      if (mini) this.bulb(p, 0.5, 0.026, FIXED, 0.3, null, hue); else this.c9(p, hue, FIXED, null, DOWN, 1, 0.3);
       prev.copy(p);
     }
     return from + n;
@@ -106,7 +107,7 @@ export class Decor {
     if (thing.glass) this.put(thing.glass, 'window', m);
     for (const l of thing.lights ?? []) {
       const p = l.p.clone().applyMatrix4(m);
-      if (l.bulb) { this.bulb(p, 1.2, l.bulb, FIXED, l.power / 1.2); this.glow(p, 0.5 + l.power * 0.05, 0.03 * glow); } else this.light(p, l.power);
+      if (l.bulb) { this.bulb(p, 1.2, l.bulb, FIXED, l.power / 1.2); this.glow(p, 0.5 + l.power * 0.05, 0.03 * glow); } else this.light(p, l.power, 0, l.hood);
     }
     if (lights) { let from = 0; for (const [i, [a, b]] of thing.lines.entries()) if (!edges || edges.includes(i)) from = this.run(a.clone().applyMatrix4(m), b.clone().applyMatrix4(m), lights, mini, from); }
     for (const p of thing.smoke ?? []) this.puffs.push(p.clone().applyMatrix4(m));
@@ -178,15 +179,17 @@ export class Decor {
   }
 
   // A string of lights hung from point A on tree ta to B on tb, sagging in the middle: warm bulbs, or
-  // big coloured ones. Either end may be tied to something that does not move (POST).
-  span(A, ta, B, tb, sag, set = WARM) {
+  // big coloured ones. Either end may be tied to something that does not move (POST). cast is how
+  // much of its light it throws on the snow: over a village street it is little, or the strings, which
+  // hang everywhere, would drown the pools under the lamps and windows in one even glow.
+  span(A, ta, B, tb, sag, set = WARM, cast = 1) {
     const len = A.distanceTo(B), n = Math.max(3, Math.round(len / 0.3));
     let prev = null, tp = null;
     for (let i = 0; i <= n; i++) {
       const t = i / n, p = new THREE.Vector3().lerpVectors(A, B, t);
       p.y -= sag * len * 4 * t * (1 - t);
       const ties = between(A, ta, B, tb, t, sag * len);
-      if (i > 0 && i < n) { if (set === WARM) this.bulb(p, 0.9, 0.05, ties, 1.9); else this.c9(p, set[i % set.length], ties, null, DOWN, 1, 2.2); }
+      if (i > 0 && i < n) { if (set === WARM) this.bulb(p, 0.9, 0.05, ties, 1.9 * cast); else this.c9(p, set[i % set.length], ties, null, DOWN, 1, 2.2 * cast); }
       if (prev) this.line(prev, p, tp, ties);
       prev = p; tp = ties;
     }
@@ -212,7 +215,7 @@ export class Decor {
     head.setMatrixAt(0, new THREE.Matrix4());
     head.setColorAt(0, new THREE.Color(1, 0, -1));
     const f = L.flame.clone().multiplyScalar(L.scale).add(L.hook).applyMatrix4(m);
-    turn.add(head, new THREE.Mesh(L.glass, sec.kit.glassMat), this.bulb(f, 2.6, 0.05, null, street ? 5 : 6.5, L.flame));
+    turn.add(head, new THREE.Mesh(L.glass, sec.kit.glassMat), this.bulb(f, 2.6, 0.05, null, street ? 22 : 6.5, L.flame, 0, street ? 1 : 0));
     turn.scale.setScalar(L.scale);
     hang.add(turn);
     sec.group.add(post, hang);
@@ -316,7 +319,7 @@ export class Decor {
 
   finish() {
     const g = this.sec.group, kit = this.sec.kit;
-    this.sec.emit = { n: this.bk.length, pos: new Float32Array(this.ep), power: new Float32Array(this.bk), hue: new Uint8Array(this.eh) };
+    this.sec.emit = { n: this.bk.length, pos: new Float32Array(this.ep), power: new Float32Array(this.bk), hue: new Uint8Array(this.eh), hood: new Uint8Array(this.ed) };
     if (this.bs.length) g.add(this.points(this.bp, this.bc, this.bs, this.bph, this.bt));
     if (this.gr.length) {
       const geo = new THREE.InstancedBufferGeometry();
