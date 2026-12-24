@@ -44,7 +44,7 @@ Then open `http://localhost:8766`.
 | `?look=yaw,pitch` | Turns the view by that many degrees, for screenshots |
 | `?sound` | Starts the sound without waiting for a click, where the browser allows it |
 | `?nosound` | No sound at all |
-| `?grade=ID` | Starts with that colour grade (`winterlight`, `golden`, `rose`, `violet`, `teal`, `forest`, `slate`, `postcard`, `deep`) |
+| `?grade=ID` | Starts with that colour grade (`slate`, the default, `winterlight`, `golden`, `rose`, `violet`, `teal`, `forest`, `postcard`, `deep`) |
 | `?meet=KIND` | Meets a `fox`, `deer`, `hare` or `owl` as soon as it can |
 | `?diag` | Logs start-up timings and long frames to the console and `window.__diag` |
 
@@ -52,7 +52,7 @@ Then open `http://localhost:8766`.
 
 Move the mouse and a button appears in the bottom right corner. It opens a panel (`src/settings.js`) with:
 
-- **Colour grade.** Nine of them, each shown on the view as it is now.
+- **Colour grade.** Nine of them, each shown on the view as it is now. Slate evening is the default.
 - **Picture.** Brightness, contrast, colour, warmth, glow, film grain and resolution. Left on Automatic, the resolution drops only when frames take too long.
 - **Falling snow.** How much there is, how bright and how large the flakes are, and how much they glow near lights.
 - **The walk.** Pace, wind, mist, and how often animals are met.
@@ -64,7 +64,7 @@ What you choose is remembered between visits. Reset puts everything but the soun
 
 A grade (`src/grade.js`) sets the exposure and contrast, and says what colour the moonlight and the lamplight should look. Nearly everything in the scene is lit by a mixture of those two, so one colour matrix takes both to their new colours and every mixture follows.
 
-Each grade was fitted to the reference pictures. A set of 11 views of the walk was graded, and the numbers were adjusted until the views matched a picture's spread from dark to light, and the average colour of its blues and its golds at each brightness. The fit pulls gently toward the original look, so a picture with no moonlight or no lamplight in it cannot push the other too far. The default, Winterlight, was fitted to the four pictures that look most like photographs.
+Each grade was fitted to the reference pictures. A set of 11 views of the walk was graded, and the numbers were adjusted until the views matched a picture's spread from dark to light, and the average colour of its blues and its golds at each brightness. The fit pulls gently toward the original look, so a picture with no moonlight or no lamplight in it cannot push the other too far. The one called Winterlight was fitted to the four pictures that look most like photographs. The default is Slate evening, a softer look with gentle contrast.
 
 ## How the trail is put together
 

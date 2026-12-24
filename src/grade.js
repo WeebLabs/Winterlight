@@ -12,19 +12,19 @@ import { COLORS } from './config.js';
 
   Each preset was fitted to one or two of the reference pictures: its numbers are those that bring
   a set of views of the walk closest to the picture's spread from dark to light, and to the
-  average colour of its blues and its golds at each brightness. The first was fitted to the four
+  average colour of its blues and its golds at each brightness. Winterlight was fitted to the four
   that look most like photographs.
 */
 
 export const MIDDLE = 0.12;      // the scene brightness that contrast turns about
-export const PRESETS = [
+export const PRESETS = [     // the first is the default
+  ['slate', 'Slate evening', 0.462, 1.15, [238, 0.109], [57, 0.221]],
   ['winterlight', 'Winterlight', 0.561, 1.39, [246, 0.094], [65, 0.166]],
   ['golden', 'Golden trail', 0.644, 1.66, [249, 0.110], [66, 0.206]],
   ['rose', 'Rose frost', 0.398, 1.69, [253, 0.119], [51, 0.179]],
   ['violet', 'Violet dusk', 0.502, 1.52, [263, 0.142], [51, 0.235]],
   ['teal', 'Teal moon', 0.331, 1.69, [222, 0.177], [66, 0.235]],
   ['forest', 'Blue forest', 0.389, 1.69, [243, 0.240], [72, 0.173]],
-  ['slate', 'Slate evening', 0.462, 1.15, [238, 0.109], [57, 0.221]],
   ['postcard', 'Old postcard', 0.794, 1.28, [213, 0.045], [62, 0.163]],
   ['deep', 'Deep night', 0.125, 1.15, [251, 0.220], [68, 0.227]],
 ].map(([id, name, exposure, contrast, moon, lamp]) => ({ id, name, exposure, contrast, moon, lamp, colour: 1.45 }));
