@@ -2,6 +2,10 @@
 
 A live wallpaper: an endless, slow walk along a snowy forest trail at night, sparsely dressed for Christmas with warm-white string lights and decorated trees. It is rendered in real time with Three.js (r170) and lit by global illumination that is path traced on the GPU and baked as the trail is built.
 
+**[Open the live demo](https://weeblabs.github.io/Winterlight/)**
+
+Be sure to stop by the [Weeb Labs Discord server](https://discord.gg/RCyqxAQ5xS), where you'll find plenty of impassioned nerbs sharing their creations and offering a helping hand!
+
 ![A walk through snowy woods at night: lamplit stone bridges, a bandstand between glowing Christmas trees, a fox crossing the trail, a candlelit shrine and a village](media/walk.gif)
 
 *Scenes from several forests, at normal walking speed, in the Slate evening colour grade.*
@@ -307,6 +311,12 @@ How they are made:
 | `src/world/animals.js` | The shapes and coats of the deer, fox, hare and owl |
 | `src/world/beast.js` | Builds a body and its fur from such a description |
 | `tools/serve.py` | The development server, with caching off |
+
+## Community and support
+
+The [Weeb Labs Discord server](https://discord.gg/RCyqxAQ5xS) is home to all of my projects, Winterlight included. Drop in to show off your favourite forest, ask for help, report a bug or pitch an idea. You'll usually find someone happy to dig in!
+
+Winterlight is free to use. If you enjoy it and would like to support further work, you can donate through [Ko-fi](https://ko-fi.com/weeblabs) or [Patreon](https://patreon.com/weeblabs). The same links appear under the **Sponsor** button at the top of this repository.
 
 ## Licence
 
