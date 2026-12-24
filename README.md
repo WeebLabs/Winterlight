@@ -2,6 +2,10 @@
 
 A live wallpaper: an endless, slow walk along a snowy forest trail at night, sparsely dressed for Christmas with warm-white string lights and decorated trees. It is rendered in real time with Three.js (r170) and lit by global illumination that is path traced on the GPU and baked as the trail is built.
 
+![A walk through snowy woods at night: lamplit stone bridges, a bandstand between glowing Christmas trees, a fox crossing the trail, a candlelit shrine and a village](media/walk.gif)
+
+*Scenes from several forests, at normal walking speed, in the Slate evening colour grade.*
+
 ## Running it
 
 The page is made of ES modules, so it has to be served over http rather than opened as a file. The included server turns caching off, so a reload always picks up edits:
@@ -303,3 +307,7 @@ How they are made:
 | `src/world/animals.js` | The shapes and coats of the deer, fox, hare and owl |
 | `src/world/beast.js` | Builds a body and its fur from such a description |
 | `tools/serve.py` | The development server, with caching off |
+
+## Licence
+
+Winterlight is released under the [MIT License](LICENSE). Three.js, which the page loads separately, is also under the MIT licence.
